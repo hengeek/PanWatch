@@ -70,6 +70,122 @@ def test_low_position_uses_prior_sample_and_equal_close_is_not_higher():
     assert metrics["low_composite"] is None
 
 
+def _valuation_points(pes, start=date(2025, 1, 1)):
+    return [
+        SimpleNamespace(date=(start + timedelta(days=index)).isoformat(), pe_ttm=pe, source="baostock")
+        for index, pe in enumerate(pes)
+    ]
+
+
+def test_pe_percentile_uses_only_prior_positive_samples():
+    points = _valuation_points([10, 20, 30, 40])
+    points.append(SimpleNamespace(date="2026-02-01", pe_ttm=1, source="baostock"))
+    points.extend([
+        SimpleNamespace(date="2025-06-01", pe_ttm=None, source="baostock"),
+        SimpleNamespace(date="2025-06-02", pe_ttm=0, source="baostock"),
+    ])
+
+    result = rankings.calculate_pe_percentile(
+        points, "2025-01-04", window_years=5, min_samples=4
+    )
+
+    assert result["pe_percentile_status"] == "ok"
+    assert result["pe_percentile"] == 100.0
+    assert result["pe_percentile_samples"] == 4
+    assert result["pe_history_start"] == "2025-01-01"
+    assert result["pe_history_observed_at"] == "2025-01-04"
+    assert result["pe_history_value"] == 40.0
+    assert result["pe_history_source"] == "baostock"
+
+
+def test_pe_percentile_marks_insufficient_and_stale_samples():
+    insufficient = rankings.calculate_pe_percentile(
+        _valuation_points([10, 20, 30]), "2025-01-03", min_samples=10
+    )
+    assert insufficient["pe_percentile"] is None
+    assert insufficient["pe_percentile_status"] == "insufficient_samples"
+    assert insufficient["pe_percentile_samples"] == 3
+
+    stale = rankings.calculate_pe_percentile(
+        _valuation_points([10, 20, 30]), "2025-03-01", min_samples=1, max_age_days=30
+    )
+    assert stale["pe_percentile"] is None
+    assert stale["pe_percentile_status"] == "stale"
+
+
+def test_pe_percentile_admission_rejects_only_valid_samples_above_threshold():
+    assert rankings.pe_percentile_admission(
+        {"pe_percentile_status": "ok", "pe_percentile": 30.0}, max_percentile=30
+    ) == "passed"
+    assert rankings.pe_percentile_admission(
+        {"pe_percentile_status": "ok", "pe_percentile": 30.01}, max_percentile=30
+    ) == "rejected"
+    for status in ("insufficient_samples", "stale", "unavailable"):
+        assert rankings.pe_percentile_admission(
+            {"pe_percentile_status": status, "pe_percentile": None}, max_percentile=30
+        ) == "unverified"
+
+
+def _forecast(year, eps, count=10):
+    return SimpleNamespace(
+        fiscal_year=year,
+        eps_avg=eps,
+        analyst_count=count,
+        source="ths",
+        observed_at="2026-11-12T08:00:00+00:00",
+    )
+
+
+def test_forward_metrics_use_signal_year_forecast_and_require_three_positive_years():
+    result = rankings.calculate_forward_metrics(
+        1500.0,
+        [_forecast(2025, 60), _forecast(2026, 66.83, 44), _forecast(2027, 70.78), _forecast(2028, 74.78)],
+        "2026-11-12",
+    )
+
+    assert result["consensus_year"] == 2026
+    assert result["consensus_eps"] == 66.83
+    assert result["analyst_count"] == 44
+    assert result["forward_pe"] == pytest.approx(22.45, abs=0.01)
+    assert result["peg"] == pytest.approx(3.88, abs=0.02)
+    assert result["consensus_source"] == "ths"
+
+
+def test_forward_metrics_keep_raw_consensus_but_suppress_valuation_when_coverage_is_low():
+    result = rankings.calculate_forward_metrics(
+        100.0,
+        [_forecast(2026, 5.0, 2), _forecast(2027, 6.0, 2), _forecast(2028, 7.0, 2)],
+        "2026-11-12",
+    )
+
+    assert result["consensus_eps"] == 5.0
+    assert result["analyst_count"] == 2
+    assert result["forward_pe"] is None
+    assert result["peg"] is None
+
+
+def test_forward_metrics_do_not_use_stale_years_or_non_positive_eps():
+    assert rankings.calculate_forward_metrics(100.0, [_forecast(2025, 5.0)], "2026-11-12") == {
+        "forward_pe": None, "peg": None, "consensus_eps": None, "consensus_year": None,
+        "analyst_count": None, "consensus_source": "", "consensus_observed_at": "",
+    }
+    result = rankings.calculate_forward_metrics(
+        100.0,
+        [_forecast(2026, 0.0), _forecast(2027, 1.0), _forecast(2028, 2.0)],
+        "2026-11-12",
+    )
+    assert result["consensus_eps"] == 0.0
+    assert result["forward_pe"] is None
+    assert result["peg"] is None
+
+
+def test_consensus_status_labels_coverage_and_forward_pe_warnings():
+    assert workflows._consensus_status(None, None) == "unavailable"
+    assert workflows._consensus_status(None, 2) == "low_coverage"
+    assert workflows._consensus_status(20.0, 10) == "ok"
+    assert workflows._consensus_status(41.0, 10) == "high_forward_pe"
+
+
 def test_financial_quality_score_requires_complete_and_valid_peer_data():
     data = {
         "annual_net_profit": 80,

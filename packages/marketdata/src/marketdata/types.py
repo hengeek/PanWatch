@@ -118,6 +118,98 @@ class EventItem:
 
 
 @dataclass
+class CorporateEvent:
+    """结构化公司事件(东财数据中心:业绩预告/调研/增减持/回购/质押/IPO)。
+
+    事件日期与公告日期分列:前者是该事件对应的业务日期(报告期、接待日、
+    变动截止日、统计日、申购日),后者是源侧披露日期。缺失字段保持空值,
+    不从标题或其他类型事件推断。
+    """
+
+    source: str
+    external_id: str
+    event_type: str
+    symbol: str = ""
+    name: str = ""
+    title: str = ""
+    summary: str = ""
+    event_date: str | None = None
+    notice_date: str | None = None
+    importance: int = 0
+    url: str = ""
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ListingInfo:
+    """上市/退市基础信息(Baostock,CN)。
+
+    `ipo_date` / `out_date` 为源侧实际日期;缺失保持 None。
+    `status` 归一为 listed / delisted / unknown。
+    """
+
+    symbol: str
+    name: str = ""
+    ipo_date: str | None = None
+    out_date: str | None = None
+    status: str = "unknown"
+    source: str = ""
+
+
+@dataclass
+class IndustryHistoryPoint:
+    """申万行业分类历史区间。
+
+    `start_date` 是本次分类生效日;区间结束由同一 symbol 的下一条记录推导。
+    源未提供名称时保留空字符串,不根据代码猜测名称。
+    """
+
+    symbol: str
+    industry_code: str = ""
+    l1_code: str = ""
+    l2_code: str = ""
+    l1_name: str = ""
+    l2_name: str = ""
+    start_date: str = ""
+    update_date: str | None = None
+    source: str = ""
+
+
+@dataclass
+class MarketBar:
+    """单日全市场日线(通达信盘后包,CN)。
+
+    `volume` 与 `turnover` 使用源侧口径(股/元),不做手数换算。
+    `exchange` 为 SH / SZ / BJ。
+    `prev_close` 是同一文件中请求日期前一条原始收盘价;没有前一条时为 None。
+    `trade_status` 为 trading / suspended / missing / unknown。`missing` 表示
+    请求日期在该标的历史区间内,但源文件没有对应记录;不能单独据此认定停牌。
+    """
+
+    symbol: str
+    date: str
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    close: float | None = None
+    volume: float | None = None
+    turnover: float | None = None
+    prev_close: float | None = None
+    trade_status: str = "unknown"
+    exchange: str = ""
+
+
+@dataclass
+class RiskWarningStock:
+    """风险警示板/ST 名单条目。`observed_at` 为名单观测日或抓取时间。"""
+
+    symbol: str
+    name: str = ""
+    observed_at: str = ""
+    source: str = ""
+
+
+@dataclass
 class Fundamentals:
     """标准化基本面/财务数据(按 symbol)。估值类字段/财报类字段来源不同、可能分批到位,
     拿不到的字段一律 None,不伪造。"""
@@ -148,6 +240,41 @@ class Fundamentals:
     report_date: str = ""                           # 报告期(原样字符串,不做日期解析)
     source: str = ""                                 # 实际返回该对象的 provider
     timestamp: datetime = field(default_factory=datetime.now)
+
+
+@dataclass
+class ValuationPoint:
+    """个股日频估值历史点(Baostock,CN)。
+
+    只承载源侧实际返回的字段;缺失一律 None,不用 0 或推测值填充。
+    trade_status 归一为 trading / suspended / unknown。
+    """
+
+    date: str
+    pe_ttm: float | None = None
+    pb: float | None = None
+    ps_ttm: float | None = None
+    pcf: float | None = None
+    turnover_rate: float | None = None
+    trade_status: str = "unknown"
+    is_st: bool | None = None
+    source: str = ""
+
+
+@dataclass
+class ConsensusForecast:
+    """机构一致预期(同花顺 F10,按财年)。
+
+    只保留页面明确给出年度、均值 EPS 和机构数的记录;缺失字段保持 None,
+    不把页面缺失推断成 0 或沿用相邻年度。
+    """
+
+    symbol: str = ""
+    fiscal_year: int = 0
+    eps_avg: float | None = None
+    analyst_count: int | None = None
+    source: str = ""
+    observed_at: str = ""
 
 
 @dataclass

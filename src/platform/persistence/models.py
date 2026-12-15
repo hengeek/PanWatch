@@ -734,9 +734,20 @@ class LeftSideRankingSnapshot(Base):
     signal_date = Column(String, default="")
     universe_total = Column(Integer, default=0)
     excluded_st_count = Column(Integer, default=0)
+    excluded_new_listing_count = Column(Integer, default=0)
+    universe_filter_source = Column(String, default="")
+    universe_filter_observed_at = Column(String, default="")
+    listing_filter_source = Column(String, default="")
     fundamentals_checked = Column(Integer, default=0)
     fundamentals_errors = Column(Integer, default=0)
     pe_passed = Column(Integer, default=0)
+    valuation_checked = Column(Integer, default=0)
+    valuation_errors = Column(Integer, default=0)
+    pe_percentile_passed = Column(Integer, default=0)
+    pe_percentile_missing = Column(Integer, default=0)
+    valuation_coverage = Column(JSON, default={})
+    consensus_checked = Column(Integer, default=0)
+    consensus_errors = Column(Integer, default=0)
     history_checked = Column(Integer, default=0)
     history_passed = Column(Integer, default=0)
     history_errors = Column(Integer, default=0)
@@ -793,6 +804,21 @@ class LeftSideRankingItem(Base):
     admission_status = Column(String, nullable=False, default="observation_only")
     pe_observed_at = Column(String, default="")
     pe_source = Column(String, default="")
+    pe_percentile = Column(Float, nullable=True)
+    pe_percentile_window = Column(Integer, nullable=True)
+    pe_percentile_samples = Column(Integer, nullable=True)
+    pe_percentile_status = Column(String, default="pending")
+    pe_history_start = Column(String, default="")
+    pe_history_observed_at = Column(String, default="")
+    pe_history_value = Column(Float, nullable=True)
+    pe_history_source = Column(String, default="")
+    forward_pe = Column(Float, nullable=True)
+    peg = Column(Float, nullable=True)
+    consensus_eps = Column(Float, nullable=True)
+    consensus_year = Column(Integer, nullable=True)
+    analyst_count = Column(Integer, nullable=True)
+    consensus_source = Column(String, default="")
+    consensus_observed_at = Column(String, default="")
     data_source = Column(String, default="")
     sample_start = Column(String, default="")
     sample_end = Column(String, default="")
@@ -827,6 +853,13 @@ class LeftSideCandidateReview(Base):
     pe_source = Column(String, default="")
     pe_evidence_url = Column(String, default="")
     pe_evidence = Column(Text, default="")
+    forward_pe = Column(Float, nullable=True)
+    peg = Column(Float, nullable=True)
+    consensus_eps = Column(Float, nullable=True)
+    consensus_year = Column(Integer, nullable=True)
+    analyst_count = Column(Integer, nullable=True)
+    consensus_source = Column(String, default="")
+    consensus_observed_at = Column(String, default="")
     financial_status = Column(String, nullable=False, default="pending")
     financial_data = Column(JSON, default={})
     financial_source = Column(String, default="")
@@ -1812,3 +1845,118 @@ class WatchGroupMember(Base):
 
 
 Index("ux_watch_groups_name_ci", func.lower(WatchGroup.__table__.c.name), unique=True)
+
+
+class MarketEvent(Base):
+    """结构化公司事件(业绩预告/调研/增减持/回购/质押/IPO)。
+
+    以 `(source, external_id)` 唯一去重;`payload` 保存源侧归一化字段。
+    事件日期与公告日期分列,缺失保持 NULL,方便查询时显式区分。
+    """
+
+    __tablename__ = "market_events"
+    __table_args__ = (
+        Index("ux_market_events_source_external", "source", "external_id", unique=True),
+        Index("ix_market_events_symbol_notice", "symbol", "notice_date"),
+        Index("ix_market_events_type_notice", "event_type", "notice_date"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    source = Column(String(32), nullable=False)
+    external_id = Column(String(160), nullable=False)
+    event_type = Column(String(32), nullable=False)
+    symbol = Column(String(16), nullable=False, default="")
+    name = Column(String(80), nullable=False, default="")
+    title = Column(String(500), nullable=False, default="")
+    summary = Column(Text, nullable=False, default="")
+    event_date = Column(String(10), nullable=True)
+    notice_date = Column(String(10), nullable=True)
+    importance = Column(Integer, nullable=False, default=0)
+    url = Column(String(500), nullable=False, default="")
+    payload = Column(JSON, nullable=False, default=dict)
+    observed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class EventAlertRule(Base):
+    """结构化公司事件提醒规则。scope 为 all_watchlist 时 symbols 忽略。"""
+
+    __tablename__ = "event_alert_rules"
+    __table_args__ = (Index("ix_event_alert_enabled", "enabled"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(120), nullable=False, default="")
+    enabled = Column(Boolean, nullable=False, default=True)
+    scope = Column(String(24), nullable=False, default="all_watchlist")
+    symbols = Column(JSON, nullable=False, default=list)
+    event_types = Column(JSON, nullable=False, default=list)
+    min_importance = Column(Integer, nullable=False, default=1)
+    notify_channel_ids = Column(JSON, nullable=False, default=list)
+    cooldown_minutes = Column(Integer, nullable=False, default=60)
+    max_triggers_per_day = Column(Integer, nullable=False, default=5)
+    expire_at = Column(DateTime, nullable=True)
+    last_trigger_at = Column(DateTime, nullable=True)
+    trigger_count_today = Column(Integer, nullable=False, default=0)
+    trigger_date = Column(String(10), nullable=False, default="")
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class EventAlertHit(Base):
+    """事件提醒命中；同一规则对同一事件最多命中一次。"""
+
+    __tablename__ = "event_alert_hits"
+    __table_args__ = (
+        UniqueConstraint("rule_id", "event_id", name="uq_event_alert_rule_event"),
+        Index("ix_event_alert_hits_rule_created", "rule_id", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    rule_id = Column(
+        Integer, ForeignKey("event_alert_rules.id", ondelete="CASCADE"), nullable=False
+    )
+    event_id = Column(
+        Integer, ForeignKey("market_events.id", ondelete="CASCADE"), nullable=False
+    )
+    trigger_snapshot = Column(JSON, nullable=False, default=dict)
+    notify_success = Column(Boolean, nullable=False, default=False)
+    notify_error = Column(String(500), nullable=False, default="")
+    created_at = Column(DateTime, server_default=func.now())
+
+    rule = relationship("EventAlertRule")
+    event = relationship("MarketEvent")
+
+
+class EventAlertDelivery(Base):
+    """事件提醒投递 outbox，与价格提醒投递表分离。"""
+
+    __tablename__ = "event_alert_deliveries"
+    __table_args__ = (
+        UniqueConstraint("hit_id", "channel_key", name="uq_event_alert_delivery_channel"),
+        Index(
+            "ix_event_alert_delivery_due",
+            "status",
+            "next_attempt_at",
+            "lease_until",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    hit_id = Column(
+        Integer, ForeignKey("event_alert_hits.id", ondelete="CASCADE"), nullable=False
+    )
+    channel_key = Column(String(64), nullable=False)
+    channel_id = Column(Integer, nullable=True)
+    event_id = Column(String(160), nullable=False, unique=True)
+    title = Column(Text, nullable=False)
+    content = Column(Text, nullable=False)
+    status = Column(String(24), nullable=False, default="pending")
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=5)
+    next_attempt_at = Column(DateTime, nullable=True)
+    lease_until = Column(DateTime, nullable=True)
+    lease_token = Column(String(64), nullable=False, default="")
+    error_code = Column(String(64), nullable=False, default="")
+    delivered_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, server_default=func.now())

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from marketdata.cache import TTLCache
 from marketdata.defaults import InMemoryMetricsSink
@@ -14,6 +14,8 @@ from marketdata.registry import build_vendors
 from marketdata.symbol import Symbol
 from marketdata.types import (
     CapitalFlow,
+    ConsensusForecast,
+    CorporateEvent,
     DividendItem,
     DragonTigerItem,
     EventItem,
@@ -21,12 +23,18 @@ from marketdata.types import (
     Fundamentals,
     HotBoard,
     HotStock,
+    IndustryHistoryPoint,
+    ListingInfo,
     MarginItem,
+    MarketBar,
     NewsArticle,
     NorthboundItem,
     Quote,
     Request,
+    Response,
+    RiskWarningStock,
     ShareholderItem,
+    ValuationPoint,
 )
 from marketdata.vendors.discovery import DiscoveryVendor
 from marketdata.vendors.news import EastmoneyStockNewsVendor
@@ -85,6 +93,14 @@ class MarketData:
             config=config, metrics=self.metrics,
             cache=TTLCache(default_ttl_sec=0.0), default_ttl=0.0,
         )
+        # 结构化公司事件由宿主按类型/标的增量同步到 DB,包内不缓存原始响应,
+        # 避免同一批事件在同步与查询之间出现两套过期口径。
+        self._corporate_events_engine = Engine(
+            datatype="corporate_events",
+            vendors=build_vendors("corporate_events"),
+            config=config, metrics=self.metrics,
+            cache=TTLCache(default_ttl_sec=0.0), default_ttl=0.0,
+        )
         # flash_news(快讯 7×24)是市场级(symbols 恒空),但仍走 Engine 做主备/缓存/健康度,
         # 与 discovery(不进 Engine)的区别是:flash_news 有多源竞争、需要统一 TTL 缓存。
         self._flash_news_engine = Engine(
@@ -105,6 +121,47 @@ class MarketData:
             vendors=build_vendors("fundamentals"),
             config=config, metrics=self.metrics,
             cache=TTLCache(default_ttl_sec=300.0), default_ttl=300.0,
+        )
+        # 估值历史单只标的是数年日频序列,缓存全部标的会占用数百 MB 内存;
+        # 榜单每次刷新只按股票逐只读取一次,故不缓存原始序列,由调用方保存派生结果。
+        self._valuation_history_engine = Engine(
+            datatype="valuation_history",
+            vendors=build_vendors("valuation_history"),
+            config=config, metrics=self.metrics,
+            cache=TTLCache(default_ttl_sec=0.0), default_ttl=0.0,
+        )
+        # 一致预期按日更新,6 小时 TTL 可避免同日重复抓取;条目很小,缓存有界。
+        self._consensus_engine = Engine(
+            datatype="consensus",
+            vendors=build_vendors("consensus"),
+            config=config, metrics=self.metrics,
+            cache=TTLCache(default_ttl_sec=21600.0), default_ttl=21600.0,
+        )
+        # 上市信息变化低频,按标的缓存一天;ST 名单每日可能变化,保留 1 小时。
+        self._listing_info_engine = Engine(
+            datatype="listing_info",
+            vendors=build_vendors("listing_info"),
+            config=config, metrics=self.metrics,
+            cache=TTLCache(default_ttl_sec=86400.0), default_ttl=86400.0,
+        )
+        self._industry_history_engine = Engine(
+            datatype="industry_history",
+            vendors=build_vendors("industry_history"),
+            config=config, metrics=self.metrics,
+            cache=TTLCache(default_ttl_sec=21600.0), default_ttl=21600.0,
+        )
+        self._st_symbols_engine = Engine(
+            datatype="st_symbols",
+            vendors=build_vendors("st_symbols"),
+            config=config, metrics=self.metrics,
+            cache=TTLCache(default_ttl_sec=3600.0), default_ttl=3600.0,
+        )
+        # 盘后包按日期缓存 24 小时;最多保留 5 个日期,避免进程内存随历史日期膨胀。
+        self._market_daily_engine = Engine(
+            datatype="market_daily",
+            vendors=build_vendors("market_daily"),
+            config=config, metrics=self.metrics,
+            cache=TTLCache(default_ttl_sec=86400.0, max_size=5), default_ttl=86400.0,
         )
         # 龙虎榜/融资融券/股东户数/分红:市场/资金面,均走东财 datacenter 同构接口,
         # 更新频率低(日频/期频),沿用 fundamentals 同款 300s TTL。
@@ -207,6 +264,49 @@ class MarketData:
         req = Request(symbols=tuple(symbols), market=market, since_hours=since_days * 24,
                       extra=(("since_days", since_days),))
         resp = self._events_engine.fetch(req, cache_ttl_sec=0)
+        return resp.data or []
+
+    def corporate_events_response(
+        self,
+        symbols: list[str],
+        *,
+        market: str = "CN",
+        since_days: int = 30,
+        since_date: str | None = None,
+        event_types: list[str] | tuple[str, ...] | None = None,
+    ) -> Response:
+        """结构化公司事件原始响应(含失败原因),供宿主同步服务按类型隔离错误。"""
+        since = since_date
+        if not since:
+            since = (date.today() - timedelta(days=max(1, int(since_days)))).isoformat()
+        req = Request(
+            symbols=tuple(symbols),
+            market=market,
+            extra=(
+                ("since_days", int(since_days)),
+                ("since_date", since),
+                ("event_types", tuple(event_types) if event_types else ()),
+            ),
+        )
+        return self._corporate_events_engine.fetch(req, cache_ttl_sec=0)
+
+    def corporate_events(
+        self,
+        symbols: list[str],
+        *,
+        market: str = "CN",
+        since_days: int = 30,
+        since_date: str | None = None,
+        event_types: list[str] | tuple[str, ...] | None = None,
+    ) -> list[CorporateEvent]:
+        """结构化公司事件(东财数据中心)。失败或空结果返回 []。"""
+        resp = self.corporate_events_response(
+            symbols,
+            market=market,
+            since_days=since_days,
+            since_date=since_date,
+            event_types=event_types,
+        )
         return resp.data or []
 
     def flash_news(self, *, market: str = "CN", limit: int = 50, keyword: str | None = None) -> list[FlashNews]:
@@ -318,6 +418,106 @@ class MarketData:
                         row.source = resp.vendor
                 out.extend(resp.data)
         return out
+
+    def valuation_history(
+        self,
+        symbol: str,
+        *,
+        market: str = "CN",
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> list[ValuationPoint]:
+        """单只标的的日频估值历史(PE/PB/PS/PCF),按日期升序。
+
+        默认区间为截至今天(含)的 5 年;调用方应显式传入点时区间。
+        返回空列表表示源无数据或不可用,调用方必须区分“缺失”和“低估值”。
+        """
+        end = str(end_date or date.today().isoformat())
+        try:
+            start = str(start_date or (date.fromisoformat(end) - timedelta(days=365 * 5)).isoformat())
+        except ValueError:
+            start = str(date.today() - timedelta(days=365 * 5))
+            end = date.today().isoformat()
+        req = Request(
+            symbols=(symbol,),
+            market=market,
+            extra=(("start_date", start), ("end_date", end)),
+        )
+        resp = self._valuation_history_engine.fetch(req)
+        return resp.data or []
+
+    def consensus(self, symbol: str, *, market: str = "CN") -> list[ConsensusForecast]:
+        """单只标的的机构一致预期(按财年升序)。缺失时返回 []。"""
+        req = Request(symbols=(symbol,), market=market)
+        resp = self._consensus_engine.fetch(req)
+        return resp.data or []
+
+    def listing_info(
+        self, symbols: list[str] | tuple[str, ...], *, market: str = "CN"
+    ) -> list[ListingInfo]:
+        """上市/退市基础信息。缺失标的不会出现在结果中。"""
+        if not symbols:
+            return []
+        req = Request(symbols=tuple(symbols), market=market)
+        resp = self._listing_info_engine.fetch(req)
+        return resp.data or []
+
+    def industry_history(
+        self,
+        symbols: list[str] | tuple[str, ...] | None = None,
+        *,
+        market: str = "CN",
+        as_of: str | None = None,
+    ) -> list[IndustryHistoryPoint]:
+        """申万行业分类历史(全量或指定标的)。`as_of` 只用于缓存区分。
+
+        返回完整历史区间,由调用方按 `start_date` 解析信号日时点行业;
+        源未配置或不可用时返回 []。
+        """
+        req = Request(
+            symbols=tuple(symbols or ()),
+            market=market,
+            extra=(("as_of", as_of or ""),),
+        )
+        resp = self._industry_history_engine.fetch(req, cache_ttl_sec=21600)
+        return resp.data or []
+
+    def st_symbols(
+        self, *, market: str = "CN", day: str | None = None
+    ) -> list[RiskWarningStock]:
+        """当日 ST/*ST/退市整理名单(市场级)。源不可用时返回 []。"""
+        req = Request(symbols=(), market=market, extra=(("day", day or ""),))
+        resp = self._st_symbols_engine.fetch(req, cache_ttl_sec=3600)
+        return resp.data or []
+
+    def market_daily_response(
+        self,
+        date: str,
+        *,
+        market: str = "CN",
+        symbols: list[str] | tuple[str, ...] | None = None,
+    ) -> Response:
+        """单日全市场日线原始响应(含包缺失/日期不匹配/不完整的错误)。"""
+        req = Request(
+            symbols=tuple(symbols or ()),
+            market=market,
+            extra=(("date", date),),
+        )
+        return self._market_daily_engine.fetch(req, cache_ttl_sec=86400)
+
+    def market_daily(
+        self,
+        date: str,
+        *,
+        market: str = "CN",
+        symbols: list[str] | tuple[str, ...] | None = None,
+    ) -> list[MarketBar]:
+        """请求日期的全市场日线。失败或空结果返回 []。
+
+        调用方必须显式给出日期;本方法不会用相邻交易日替代。
+        """
+        resp = self.market_daily_response(date, market=market, symbols=symbols)
+        return resp.data or []
 
     def dragon_tiger(self, *, date: str | None = None, market: str = "CN") -> list[DragonTigerItem]:
         """龙虎榜(市场级,单日快照)。date 未给出时不猜测"今天",直接返回 []。"""

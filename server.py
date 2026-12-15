@@ -28,6 +28,7 @@ from src.platform.ai.ai_client import AIClient
 from src.platform.ai.ai_failover import build_failover_client
 from src.platform.notifications.notifier import NotifierManager
 from src.modules.automation.agent_scheduler import AgentScheduler
+from src.modules.market.event_alert_scheduler import EventAlertScheduler
 from src.modules.market.price_alert_scheduler import PriceAlertScheduler
 from src.modules.paper_trading.paper_trading_scheduler import PaperTradingScheduler
 from src.modules.research.context_scheduler import ContextMaintenanceScheduler
@@ -50,6 +51,7 @@ logger = logging.getLogger(__name__)
 # 全局 scheduler 实例，供 agents API 调用
 scheduler: AgentScheduler | None = None
 price_alert_scheduler: PriceAlertScheduler | None = None
+event_alert_scheduler: EventAlertScheduler | None = None
 paper_trading_scheduler: PaperTradingScheduler | None = None
 context_maintenance_scheduler: ContextMaintenanceScheduler | None = None
 
@@ -499,6 +501,28 @@ DATA_SOURCE_SEEDS: list[dict] = [
             "supports_batch": True,
             "test_symbols": list(DEFAULT_TEST_SYMBOLS),
         },
+        # 结构化公司事件（东财数据中心:业绩预告/调研/增减持/回购/质押/IPO）
+        {
+            "name": "东方财富公司事件",
+            "type": "corporate_events",
+            "provider": "eastmoney",
+            "config": {
+                "description": "东财数据中心结构化事件(CN;按标的近期窗口抓取,IPO 为市场级)。",
+                "event_types": [
+                    "earnings_forecast",
+                    "institution_survey",
+                    "holder_trade",
+                    "buyback",
+                    "pledge",
+                    "ipo",
+                ],
+                "since_days": 30,
+            },
+            "enabled": True,
+            "priority": 0,
+            "supports_batch": False,
+            "test_symbols": list(DEFAULT_TEST_SYMBOLS),
+        },
         # 快讯数据源（7×24 电报，市场级，不按 symbols 过滤）
         {
             "name": "财联社快讯",
@@ -551,6 +575,100 @@ DATA_SOURCE_SEEDS: list[dict] = [
             "enabled": True,
             "priority": 5,
             "supports_batch": True,
+            "test_symbols": list(DEFAULT_TEST_SYMBOLS),
+        },
+        # 估值历史（日频 PE/PB/PS/PCF，供左侧 PE 分位）
+        {
+            "name": "Baostock 估值历史",
+            "type": "valuation_history",
+            "provider": "baostock",
+            "config": {
+                "description": "Baostock 日频 PE/PB/PS/PCF 历史(CN,免 key;不支持北交所)。"
+            },
+            "enabled": True,
+            "priority": 0,
+            "supports_batch": False,
+            "test_symbols": list(DEFAULT_TEST_SYMBOLS),
+        },
+        # 上市/退市与股票池过滤（Baostock；ST 名单由名称规则识别）
+        {
+            "name": "Baostock 上市信息",
+            "type": "listing_info",
+            "provider": "baostock",
+            "config": {
+                "description": "Baostock 上市/退市日期与状态(CN,免 key;不支持北交所)。"
+            },
+            "enabled": True,
+            "priority": 0,
+            "supports_batch": True,
+            "test_symbols": list(DEFAULT_TEST_SYMBOLS),
+        },
+        {
+            "name": "Baostock 风险警示名单",
+            "type": "st_symbols",
+            "provider": "baostock",
+            "config": {
+                "description": "按最近交易日全市场简称识别 ST/*ST/退市整理(CN,免 key;北交所不覆盖)。"
+            },
+            "enabled": True,
+            "priority": 0,
+            "supports_batch": False,
+            "test_symbols": [],
+        },
+        {
+            "name": "申万行业分类历史",
+            "type": "industry_history",
+            "provider": "sw",
+            "config": {
+                "description": "申万行业分类历史 xls;可配置官方地址 xls_url 或本地 xls_path。"
+                "官方全部行业分类文件只有行业代码,可再配置 code_url/code_path 指向 SwClassCode_2021.xls 补充一二级名称;"
+                "若源站证书链不完整,ca_bundle 可指向包含中间证书的 PEM。",
+                "xls_url": "https://www.swsresearch.com/swindex/pdf/SwClass2021/StockClassifyUse_stock.xls",
+                "xls_path": "",
+                "code_url": "https://www.swsresearch.com/swindex/pdf/SwClass2021/SwClassCode_2021.xls",
+                "code_path": "",
+                "ca_bundle": "",
+            },
+            "enabled": True,
+            "priority": 0,
+            "supports_batch": True,
+            "test_symbols": list(DEFAULT_TEST_SYMBOLS),
+        },
+        # 盘后单日全市场日线（通达信 .day 包；需用户提供包地址或本地目录）
+        {
+            "name": "通达信盘后日线",
+            "type": "market_daily",
+            "provider": "tdx",
+            "config": {
+                "description": "通达信盘后日线包(sh/sz/bj *.day 的 zip 或解压目录);"
+                "zip_url 为官方 hsjday.zip(约 527 MiB),也可用本地 zip_path 避免重复下载;"
+                "URL 模式整包缓存在 cache_dir(默认应用数据目录),历史日期复用,"
+                "当日包需晚于 package_ready_after 才算就绪;"
+                "全市场请求按 min_symbols 校验完整性,按代码过滤的请求不校验。",
+                "zip_url": "https://data.tdx.com.cn/vipdoc/hsjday.zip",
+                "zip_path": "",
+                "cache_dir": str(get_data_dir() / "marketdata-cache" / "tdx"),
+                "package_ready_after": "16:15",
+                "timezone": "Asia/Shanghai",
+                "max_package_bytes": 2 * 1024**3,
+                "min_symbols": 1000,
+            },
+            "enabled": False,  # 默认无包地址,配置后再启用
+            "priority": 0,
+            "supports_batch": False,
+            "test_symbols": [],
+        },
+        # 机构一致预期（同花顺 F10，按财年 EPS/机构数）
+        {
+            "name": "同花顺一致预期",
+            "type": "consensus",
+            "provider": "ths",
+            "config": {
+                "description": "同花顺 F10 机构一致预期 EPS(CN,免 key;页面结构变化时返回缺失)。"
+            },
+            "enabled": True,
+            "priority": 0,
+            "supports_batch": False,
             "test_symbols": list(DEFAULT_TEST_SYMBOLS),
         },
         # 市场资金面数据源（龙虎榜/融资融券/股东户数/分红/北向资金）
@@ -671,6 +789,22 @@ def seed_data_sources(db=None, *, reset_test_symbols: bool = False) -> list[dict
                 existing.test_symbols = list(source_data.get("test_symbols", []))
             elif not existing.test_symbols:  # 启动对账只补空值,不覆盖用户配置
                 existing.test_symbols = source_data.get("test_symbols", [])
+            if source_data.get("type") == "market_daily":
+                # 只补入包缓存与就绪时间的缺省项,不覆盖用户已配置的数据源参数。
+                config = dict(existing.config or {})
+                defaults = source_data.get("config") or {}
+                changed = False
+                for key in (
+                    "cache_dir",
+                    "package_ready_after",
+                    "timezone",
+                    "max_package_bytes",
+                ):
+                    if not config.get(key) and defaults.get(key):
+                        config[key] = defaults[key]
+                        changed = True
+                if changed:
+                    existing.config = config
         else:
             db.add(DataSource(**source_data))
             seeded_missing.append(
@@ -1510,6 +1644,16 @@ async def lifespan(app):
         logger.warning(f"数据源对账失败,跳过(不阻断启动): {e}")
     seed_strategies()
     seed_sample_stocks()
+    try:
+        from src.modules.market.event_alert_service import ensure_default_event_alert_rule
+
+        db = SessionLocal()
+        try:
+            ensure_default_event_alert_rule(db)
+        finally:
+            db.close()
+    except Exception as e:
+        logger.warning(f"事件提醒默认规则初始化失败,跳过(不阻断启动): {e}")
 
     # 启动时回填历史 TradingAgents 决策到建议池(stock_suggestions)
     # 早期 TA 运行没写建议池,这次启动一次性补齐,让「AI 建议」面板能看到。
@@ -1540,7 +1684,7 @@ async def lifespan(app):
     except Exception as e:
         logger.warning(f"交易日历预热调度失败: {e}")
 
-    global scheduler, price_alert_scheduler, paper_trading_scheduler, context_maintenance_scheduler
+    global scheduler, price_alert_scheduler, event_alert_scheduler, paper_trading_scheduler, context_maintenance_scheduler
     scheduler = build_scheduler()
     scheduler.start()
     logger.info("Agent 调度器已启动")
@@ -1554,6 +1698,13 @@ async def lifespan(app):
         logger.info("价格提醒调度器已启动")
     except Exception as e:
         logger.error(f"价格提醒调度器启动失败: {e}")
+    try:
+        settings = Settings()
+        event_alert_scheduler = EventAlertScheduler(timezone=settings.app_timezone)
+        event_alert_scheduler.start()
+        logger.info("事件提醒调度器已启动")
+    except Exception as e:
+        logger.error(f"事件提醒调度器启动失败: {e}")
     try:
         settings = Settings()
         paper_trading_scheduler = PaperTradingScheduler(
@@ -1594,6 +1745,9 @@ async def lifespan(app):
         if price_alert_scheduler:
             price_alert_scheduler.shutdown()
             logger.info("价格提醒调度器已关闭")
+        if event_alert_scheduler:
+            event_alert_scheduler.shutdown()
+            logger.info("事件提醒调度器已关闭")
         if paper_trading_scheduler:
             paper_trading_scheduler.shutdown()
             logger.info("模拟盘调度器已关闭")

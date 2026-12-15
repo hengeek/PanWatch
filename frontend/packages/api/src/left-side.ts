@@ -1,6 +1,7 @@
 import { fetchAPI } from './client'
 
 export type LeftSideBoard =
+  | 'pe_percentile'
   | 'low_composite'
   | 'low_60'
   | 'low_250'
@@ -17,12 +18,24 @@ export interface LeftSideSnapshot {
   signal_date: string
   universe_total: number
   excluded_st_count: number
+  excluded_new_listing_count: number
+  universe_filter_source: string
+  universe_filter_observed_at: string
+  listing_filter_source: string
+  min_listing_days: number
   fundamentals_checked: number
   fundamentals_errors: number
   pe_passed: number
   history_checked: number
   history_passed: number
   history_errors: number
+  valuation_checked: number
+  valuation_errors: number
+  pe_percentile_passed: number
+  pe_percentile_missing: number
+  valuation_coverage: Record<string, unknown>
+  consensus_checked: number
+  consensus_errors: number
   risk_pending_count: number
   universe_observed_at: string
   universe_source: string
@@ -63,6 +76,21 @@ export interface LeftSideRankingItem {
   admission_status: string
   pe_observed_at: string
   pe_source: string
+  pe_percentile: number | null
+  pe_percentile_window: number | null
+  pe_percentile_samples: number | null
+  pe_percentile_status: string
+  pe_history_start: string
+  pe_history_observed_at: string
+  pe_history_value: number | null
+  pe_history_source: string
+  forward_pe: number | null
+  peg: number | null
+  consensus_eps: number | null
+  consensus_year: number | null
+  analyst_count: number | null
+  consensus_source: string
+  consensus_observed_at: string
   sample_start: string
   sample_end: string
   data_source: string
@@ -71,6 +99,17 @@ export interface LeftSideRankingItem {
 export interface LeftSideStatusResponse {
   current: LeftSideSnapshot | null
   latest_completed: LeftSideSnapshot | null
+}
+
+export interface LeftSideConsensus {
+  status: 'ok' | 'unavailable' | 'low_coverage' | 'high_forward_pe'
+  fiscal_year: number | null
+  eps_avg: number | null
+  analyst_count: number | null
+  forward_pe: number | null
+  peg: number | null
+  source: string
+  observed_at: string
 }
 
 export interface LeftSideReview {
@@ -93,6 +132,14 @@ export interface LeftSideReview {
   pe_source: string
   pe_evidence_url: string
   pe_evidence: string
+  forward_pe: number | null
+  peg: number | null
+  consensus_eps: number | null
+  consensus_year: number | null
+  analyst_count: number | null
+  consensus_source: string
+  consensus_observed_at: string
+  consensus: LeftSideConsensus
   financial_status: string
   financial_data: Record<string, unknown>
   financial_source: string

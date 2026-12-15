@@ -179,17 +179,24 @@ class TradingAgentsAgent(BaseAgent):
             from src.platform.marketdata.collectors.kline_collector import kline_source
 
             with kline_source(f"tradingagents:{trace_id}"):
-                quotes, klines_list, cf, events_list = await asyncio.gather(
+                quotes, klines_list, cf, events_list, corporate_events = await asyncio.gather(
                     _source("quote", lambda: md.quotes([sym], market=mkt), []),
                     # 一次准备足够验证快照和 200 日均线使用的历史，后续 analyst
                     # 直接复用这份缓存，不再重复请求 750 日 K 线。
                     _source("klines", lambda: md.klines(sym, market=mkt, days=750), []),
                     _source("capital_flow", lambda: md.capital_flow(sym, market=mkt), None),
                     _source("events", lambda: md.events([sym], market=mkt, since_days=30), []),
+                    _source(
+                        "corporate_events",
+                        lambda: md.corporate_events([sym], market=mkt, since_days=30)
+                        if mkt == "CN"
+                        else [],
+                        [],
+                    ),
                 )
         except Exception as e:
             logger.warning(f"[TA] 初始化数据源失败,使用空结果: {e}")
-            quotes, klines_list, cf, events_list = [], [], None, []
+            quotes, klines_list, cf, events_list, corporate_events = [], [], None, [], []
         try:
             quote_dict = _quote_to_row(quotes[0]) if quotes else {}
         except Exception as e:
@@ -237,6 +244,7 @@ class TradingAgentsAgent(BaseAgent):
             "klines": klines_list,
             "capital_flow": capital_list,
             "events": events_list,
+            "corporate_events": corporate_events,
             "financial": financial,
             "technical": technical,
             "fetched_at": datetime.now(timezone.utc).isoformat(),

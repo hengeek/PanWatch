@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from src.platform.marketdata.collectors.kline_collector import KlineCollector
 from src.platform.marketdata.collectors.news_collector import NewsCollector, NewsItem
@@ -46,6 +46,7 @@ class SignalPack:
     news: NewsSnapshot | None = None
     capital_flow: dict | None = None
     events: EventsSnapshot | None = None
+    corporate_events: EventsSnapshot | None = None
     sources: dict[str, str] = field(default_factory=dict)
     missing: list[str] = field(default_factory=list)
 
@@ -66,6 +67,8 @@ class SignalPackBuilder:
         self._flow_source_cache: dict[tuple[MarketCode, str], str] = {}
         self._events_cache: dict[tuple[str, int], list[dict]] = {}
         self._events_source_cache: dict[tuple[str, int], str] = {}
+        self._corporate_events_cache: dict[tuple[str, int], dict[str, list[dict]]] = {}
+        self._corporate_events_source_cache: dict[tuple[str, int], str] = {}
 
     @staticmethod
     def _source_policy(
@@ -108,6 +111,62 @@ class SignalPackBuilder:
                 db.close()
         except Exception:
             return [(p, {}) for p in default_providers], False
+
+    @staticmethod
+    def _load_corporate_events(
+        symbols: set[str], days: int
+    ) -> dict[str, list[dict]]:
+        """Load synced structured events; absence means no stored events, not a fetch error."""
+        if not symbols:
+            return {}
+        cutoff = (date.today() - timedelta(days=max(1, int(days)))).isoformat()
+        try:
+            from sqlalchemy import func
+
+            from src.platform.persistence.database import SessionLocal
+            from src.platform.persistence.models import MarketEvent
+
+            db = SessionLocal()
+            try:
+                event_day = func.coalesce(
+                    MarketEvent.notice_date, MarketEvent.event_date
+                )
+                rows = (
+                    db.query(MarketEvent)
+                    .filter(
+                        MarketEvent.symbol.in_(sorted(symbols)),
+                        event_day >= cutoff,
+                    )
+                    .order_by(
+                        event_day.desc(),
+                        MarketEvent.importance.desc(),
+                        MarketEvent.id.desc(),
+                    )
+                    .limit(2000)
+                    .all()
+                )
+                by_symbol: dict[str, list[dict]] = {}
+                for row in rows:
+                    by_symbol.setdefault(row.symbol, []).append(
+                        {
+                            "source": row.source,
+                            "external_id": row.external_id,
+                            "event_type": row.event_type,
+                            "title": row.title,
+                            "summary": row.summary,
+                            "time": row.notice_date or row.event_date or "",
+                            "event_date": row.event_date,
+                            "notice_date": row.notice_date,
+                            "importance": row.importance,
+                            "url": row.url,
+                        }
+                    )
+                return by_symbol
+            finally:
+                db.close()
+        except Exception as exc:  # noqa: BLE001 - context building must stay fail-soft
+            logger.warning(f"SignalPack corporate_events 读取失败: {exc}")
+            return {}
 
     @staticmethod
     def _now_iso() -> str:
@@ -399,6 +458,17 @@ class SignalPackBuilder:
                         continue
                     events_by_symbol.setdefault(sym, []).append(it)
 
+        # 5b) Structured corporate events (synced into market_events, no network here)
+        corporate_by_symbol: dict[str, list[dict]] = {}
+        corporate_key = (",".join(sorted(symbol_set)), int(events_days))
+        if include_events:
+            if corporate_key not in self._corporate_events_cache:
+                self._corporate_events_cache[corporate_key] = self._load_corporate_events(
+                    symbol_set, int(events_days)
+                )
+                self._corporate_events_source_cache[corporate_key] = "db"
+            corporate_by_symbol = self._corporate_events_cache[corporate_key]
+
         # 6) Position
         packs: dict[str, SignalPack] = {}
         for sym, market, name in symbols:
@@ -441,6 +511,8 @@ class SignalPackBuilder:
             if include_events:
                 if not events_by_symbol.get(sym):
                     missing.append("events")
+                if not corporate_by_symbol.get(sym):
+                    missing.append("corporate_events")
             if include_capital_flow and market == MarketCode.CN:
                 flow = flow_map.get(sym) or {}
                 if not flow or flow.get("error"):
@@ -471,6 +543,12 @@ class SignalPackBuilder:
                 )
                 if include_events
                 else None,
+                corporate_events=EventsSnapshot(
+                    days=int(events_days),
+                    items=corporate_by_symbol.get(sym, [])[:10],
+                )
+                if include_events
+                else None,
                 sources={
                     "quote": self._quote_source_cache.get((market, sym), "unknown"),
                     "kline": self._tech_source_cache.get((market, sym), "unknown")
@@ -483,6 +561,11 @@ class SignalPackBuilder:
                     if (include_capital_flow and market == MarketCode.CN)
                     else "skipped",
                     "events": self._events_source_cache.get(events_key, "unknown")
+                    if include_events
+                    else "skipped",
+                    "corporate_events": self._corporate_events_source_cache.get(
+                        corporate_key, "unknown"
+                    )
                     if include_events
                     else "skipped",
                 },

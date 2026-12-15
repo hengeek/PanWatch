@@ -15,7 +15,11 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class PriceBar:
-    """单根日 K(前复权)。"""
+    """单根日 K。
+
+    `price_basis` 为 `qfq` (逐标的 K 线) 或 `raw` (TDX 全市场截面)。
+    两类价格不能在同一收益计算中直接混用。
+    """
 
     date: str  # YYYY-MM-DD
     open: float
@@ -26,6 +30,7 @@ class PriceBar:
     limit_up: float | None = None
     limit_down: float | None = None
     tradable: bool = True
+    price_basis: str = "qfq"
 
 
 def from_klines(klines) -> list[PriceBar]:
@@ -67,6 +72,56 @@ def load_price_history(symbol: str, market, days: int = 250) -> list[PriceBar]:
         logger.warning(f"[回测] 拉取 {symbol} K线失败: {e}")
         return []
     return from_klines(klines)
+
+
+def load_market_snapshot(date: str) -> dict[str, PriceBar]:
+    """单日全市场截面(不复权,盘中/非交易日或源不可用时返回空)。
+
+    只用于横截面因子;区间回测仍走 `load_price_history` 的逐标的前复权 K 线。
+    """
+    from src.platform.marketdata.marketdata_client import get_market_data
+
+    if not date:
+        return {}
+    try:
+        bars = get_market_data().market_daily(date)
+    except Exception as e:
+        logger.warning(f"[回测] 拉取 {date} 全市场日线失败: {e}")
+        return {}
+    out: dict[str, PriceBar] = {}
+    for bar in bars or []:
+        if bar.close is None or bar.open is None or bar.high is None or bar.low is None:
+            continue
+        out[bar.symbol] = PriceBar(
+            date=bar.date,
+            open=bar.open,
+            high=bar.high,
+            low=bar.low,
+            close=bar.close,
+            volume=bar.volume or 0.0,
+            tradable=bar.trade_status == "trading",
+            price_basis="raw",
+        )
+    return out
+
+
+def load_market_factors(date: str, *, universe=None) -> dict:
+    """单日全市场横截面因子(含停牌/缺失状态),供回测因子研究使用。
+
+    与 `load_market_snapshot` 不同,这里保留停牌与缺失标记;`universe` 传入
+    股票池时,池内当日无记录的标的会得到 `trade_status="missing"`。
+    """
+    from src.modules.strategy.market_factors import compute_market_factors
+    from src.platform.marketdata.marketdata_client import get_market_data
+
+    if not date:
+        return {}
+    try:
+        bars = get_market_data().market_daily(date)
+    except Exception as e:
+        logger.warning(f"[回测] 拉取 {date} 全市场日线失败: {e}")
+        return {}
+    return compute_market_factors(bars or [], universe=universe, date=date)
 
 
 def first_index_after(bars: list[PriceBar], date: str) -> int | None:

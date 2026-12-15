@@ -445,6 +445,20 @@ export default function LeftSideOperations({ snapshotId, snapshot, candidates, s
                 <div className="space-y-3 rounded-xl border border-border/60 p-4">
                   <h3 className="text-sm font-semibold">{tr('workflow.review.peTitle')}</h3>
                   <p className="text-[10px] leading-4 text-muted-foreground">{tr('workflow.review.peHelp', { date: snapshot?.signal_date || '—', vendor: selectedCandidate?.pe_source || '—' })}</p>
+                  <div className="rounded-lg bg-accent/40 p-2 text-[11px] leading-5">
+                    <div className="font-medium">{tr('workflow.review.consensusTitle')}</div>
+                    {review.consensus_eps == null || review.consensus_year == null ? (
+                      <div className="text-muted-foreground">{tr('workflow.review.consensusMissing')}</div>
+                    ) : (
+                      <>
+                        <div>{tr('workflow.review.consensusEps', { year: review.consensus_year, eps: review.consensus_eps.toFixed(2) })}</div>
+                        <div className="text-muted-foreground">{tr('workflow.review.consensusAnalysts', { count: review.analyst_count ?? '—' })}</div>
+                        <div className="font-mono">Forward PE {review.forward_pe?.toFixed(2) ?? '--'} · PEG {review.peg?.toFixed(2) ?? '--'}</div>
+                      </>
+                    )}
+                    <div className="text-[10px] text-amber-700 dark:text-amber-300">{tr(`workflow.review.consensusStatuses.${review.consensus?.status || 'unavailable'}`)}</div>
+                    {review.consensus_source && <div className="text-[10px] text-muted-foreground">{review.consensus_source} · {review.consensus_observed_at?.replace('T', ' ').slice(0, 16)}</div>}
+                  </div>
                   <StatusSelect label={tr('workflow.review.peStatus')} value={String(draft.pe_status || 'pending')} options={['pending', 'verified', 'conflict', 'unknown']} onChange={value => updateDraft('pe_status', value)} />
                   <Field type="number" label={tr('workflow.review.peVerifiedValue')} value={draft.pe_verified_value == null ? '' : String(draft.pe_verified_value)} onChange={value => updateDraft('pe_verified_value', value.trim() ? Number(value) : null)} />
                   <Field type="date" label={tr('workflow.review.checkedAt')} value={String(draft.pe_checked_at || '').slice(0, 10)} onChange={value => updateDraft('pe_checked_at', value)} />

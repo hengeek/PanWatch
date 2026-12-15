@@ -25,6 +25,7 @@ TOOL_PRESENTATIONS_EN: dict[str, tuple[str, str]] = {
     "get_hot_boards": ("Get hot sectors", "Rank active sectors and themes in a market by gain, turnover, or heat."),
     "get_board_stocks": ("Get sector constituents", "List stocks in a sector ranked by gain, turnover, or heat."),
     "get_stock_fundamentals": ("Get stock fundamentals", "Read valuation, profitability, growth, and reporting-period fundamentals for a stock."),
+    "get_corporate_events": ("Get corporate events", "Read synced earnings forecasts, institutional surveys, holder trades, buybacks, pledges and IPOs."),
     "get_capital_flow": ("Get capital flow", "Read main-fund, large-order, and recent capital-flow data for a stock."),
     "get_dragon_tiger": ("Get Dragon Tiger List", "Read Dragon Tiger List stocks, listing reasons, and buy/sell amounts for a trading date."),
     "get_price_alerts": ("Get price alerts", "List existing price alerts, their conditions, and enabled status."),
@@ -51,6 +52,8 @@ INPUT_DESCRIPTIONS_EN: dict[str, str] = {
     "name": "New alert name.",
     "direction": "Whether the price should move above or below the target.",
     "target_price": "Target price for the alert.",
+    "event_type": "Optional corporate-event type.",
+    "since_days": "Lookback window in days.",
     "cooldown_minutes": "Cooldown after a trigger, in minutes.",
     "max_triggers_per_day": "Maximum daily triggers; zero means no limit.",
     "repeat_mode": "Whether the alert triggers once or repeatedly.",
@@ -67,6 +70,8 @@ ENTITY_LABELS_EN: dict[str, str] = {
     "数量": "result count",
     "板块代码": "sector code",
     "交易日期": "trading date",
+    "事件类型": "event type",
+    "时间窗口": "time window",
 }
 
 

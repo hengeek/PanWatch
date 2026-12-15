@@ -69,6 +69,45 @@ def test_record_error_no_sink_is_noop():
     mh.record_error("孤立调用不应抛错")  # 无 capture_errors 上下文
 
 
+class _StreamResp(_FakeResp):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def iter_bytes(self):
+        yield b"abc"
+        yield b"def"
+
+
+class _StreamClient(_OkClient):
+    def stream(self, method, url):
+        assert method == "GET"
+        return _StreamResp()
+
+
+class _BrokenStreamClient(_OkClient):
+    def stream(self, method, url):
+        raise httpx.ConnectError("stream boom")
+
+
+def test_market_download_writes_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(mh.httpx, "Client", _StreamClient)
+    dest = tmp_path / "pkg.zip"
+
+    assert mh.market_download("http://x/pkg.zip", str(dest), host_key="t4k", retries=0) == str(dest)
+    assert dest.read_bytes() == b"abcdef"
+
+
+def test_market_download_removes_partial_file_on_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(mh.httpx, "Client", _BrokenStreamClient)
+    dest = tmp_path / "pkg.zip"
+
+    assert mh.market_download("http://x/pkg.zip", str(dest), host_key="t4l", retries=0) is None
+    assert not dest.exists()
+
+
 def test_market_get_passes_proxy_when_set(monkeypatch):
     monkeypatch.setattr(mh.httpx, "Client", _CapturingClient)
     mh.market_get("http://x", host_key="t4d", retries=0, proxy="http://p:1")

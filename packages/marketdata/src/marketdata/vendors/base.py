@@ -43,6 +43,12 @@ class EventsVendor(Vendor):
     pass
 
 
+class CorporateEventsVendor(Vendor):
+    """结构化公司事件 vendor:fetch 返回 list[CorporateEvent]。按 symbol(可批量)+ 类型。"""
+
+    pass
+
+
 class FlashNewsVendor(Vendor):
     """快讯 vendor:fetch 返回 list[FlashNews]。市场级,symbols 可空。"""
 
@@ -57,6 +63,18 @@ class NewsVendor(Vendor):
 
 class FundamentalsVendor(Vendor):
     """基本面/财务 vendor:fetch 返回 list[Fundamentals]。按 symbol(批量)。"""
+
+    pass
+
+
+class ValuationHistoryVendor(Vendor):
+    """估值历史 vendor:fetch 返回 list[ValuationPoint]。按 symbol(可批量),按日期区间。"""
+
+    pass
+
+
+class ConsensusVendor(Vendor):
+    """一致预期 vendor:fetch 返回 list[ConsensusForecast]。按 symbol 逐只取财年预测。"""
 
     pass
 
@@ -87,5 +105,29 @@ class DividendVendor(Vendor):
 
 class NorthboundVendor(Vendor):
     """北向资金 vendor:fetch 返回 list[NorthboundItem]。市场级(symbols 可空)。"""
+
+    pass
+
+
+class ListingInfoVendor(Vendor):
+    """上市信息 vendor:fetch 返回 list[ListingInfo]。按 symbol(可批量)。"""
+
+    pass
+
+
+class IndustryHistoryVendor(Vendor):
+    """申万行业历史 vendor:fetch 返回 list[IndustryHistoryPoint]。按 symbol(可批量)。"""
+
+    pass
+
+
+class RiskWarningVendor(Vendor):
+    """风险警示名单 vendor:fetch 返回 list[RiskWarningStock]。市场级(symbols 恒空)。"""
+
+    pass
+
+
+class MarketDailyVendor(Vendor):
+    """单日全市场日线 vendor:fetch 返回 list[MarketBar]。市场级,按 date。"""
 
     pass

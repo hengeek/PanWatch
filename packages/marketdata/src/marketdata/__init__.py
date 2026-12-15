@@ -10,6 +10,8 @@ from marketdata.symbol import Market, Symbol
 from marketdata.types import (
     Bar,
     CapitalFlow,
+    ConsensusForecast,
+    CorporateEvent,
     DividendItem,
     DragonTigerItem,
     EventItem,
@@ -17,21 +19,27 @@ from marketdata.types import (
     Fundamentals,
     HotBoard,
     HotStock,
+    IndustryHistoryPoint,
+    ListingInfo,
     MarginItem,
+    MarketBar,
     NewsArticle,
     NorthboundItem,
     Quote,
     Request,
     Response,
+    RiskWarningStock,
     ShareholderItem,
+    ValuationPoint,
 )
 
 __version__ = "0.1.0"
 
 __all__ = [
-    "MarketData", "Symbol", "Market", "Bar", "CapitalFlow", "EventItem", "FlashNews", "Fundamentals",
+    "MarketData", "Symbol", "Market", "Bar", "CapitalFlow", "CorporateEvent", "EventItem", "FlashNews", "Fundamentals",
     "HotStock", "HotBoard", "NewsArticle",
     "DragonTigerItem", "MarginItem", "ShareholderItem", "DividendItem", "NorthboundItem",
+    "ValuationPoint", "ConsensusForecast", "ListingInfo", "IndustryHistoryPoint", "RiskWarningStock", "MarketBar",
     "Quote", "Request", "Response",
     "SourceConfig", "ConfigProvider", "MetricsSink",
     "StaticConfigProvider", "InMemoryMetricsSink",

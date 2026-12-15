@@ -1,6 +1,6 @@
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
 import { useState, useEffect } from 'react'
-import { Pencil, Play, Database, Newspaper, LineChart, TrendingUp, DollarSign, Image, Layers, Zap, Check, X, Clock, Trash2, ChevronUp, ChevronDown, ChevronRight, Eye, EyeOff, RotateCcw, AlertTriangle, BarChart3, Trophy, Landmark, Users, Gift, ArrowLeftRight } from 'lucide-react'
+import { Pencil, Play, Database, Newspaper, LineChart, TrendingUp, DollarSign, Image, Layers, Zap, Check, X, Clock, Trash2, ChevronUp, ChevronDown, ChevronRight, Eye, EyeOff, RotateCcw, AlertTriangle, BarChart3, Trophy, Landmark, Users, Gift, ArrowLeftRight, History, Target, CalendarClock, Building2, ShieldAlert, Network, FileArchive } from 'lucide-react'
 import { fetchAPI, resetDataSourcesToSeed, type DataSource } from '@panwatch/api'
 import { Input } from '@panwatch/base-ui/components/ui/input'
 import { Label } from '@panwatch/base-ui/components/ui/label'
@@ -79,6 +79,7 @@ const DATASOURCE_TYPES = {
   capital_flow: { icon: DollarSign, color: 'text-yellow-500' },
   quote: { icon: TrendingUp, color: 'text-emerald-500' },
   events: { icon: Layers, color: 'text-violet-500' },
+  corporate_events: { icon: CalendarClock, color: 'text-violet-500' },
   chart: { icon: Image, color: 'text-purple-500' },
   flash_news: { icon: Zap, color: 'text-amber-500' },
   fundamentals: { icon: BarChart3, color: 'text-indigo-500' },
@@ -87,13 +88,19 @@ const DATASOURCE_TYPES = {
   shareholders: { icon: Users, color: 'text-teal-500' },
   dividend: { icon: Gift, color: 'text-pink-500' },
   northbound: { icon: ArrowLeftRight, color: 'text-sky-500' },
+  valuation_history: { icon: History, color: 'text-indigo-500' },
+  consensus: { icon: Target, color: 'text-rose-500' },
+  listing_info: { icon: Building2, color: 'text-slate-500' },
+  st_symbols: { icon: ShieldAlert, color: 'text-red-500' },
+  industry_history: { icon: Network, color: 'text-emerald-500' },
+  market_daily: { icon: FileArchive, color: 'text-orange-500' },
 }
 
 // 数据源分类分组:仅用于页面展示时的二级归组,不影响数据结构与后端
 const DATASOURCE_CATEGORIES: { key: string; types: string[] }[] = [
-  { key: 'quote_kline', types: ['quote', 'kline'] },
-  { key: 'news', types: ['news', 'flash_news', 'events'] },
-  { key: 'fundamentals', types: ['fundamentals'] },
+  { key: 'quote_kline', types: ['quote', 'kline', 'market_daily'] },
+  { key: 'news', types: ['news', 'flash_news', 'events', 'corporate_events'] },
+  { key: 'fundamentals', types: ['fundamentals', 'valuation_history', 'consensus', 'listing_info', 'st_symbols', 'industry_history'] },
   { key: 'capital', types: ['capital_flow', 'dragon_tiger', 'margin', 'shareholders', 'northbound', 'dividend'] },
   { key: 'chart', types: ['chart'] },
 ]
@@ -630,6 +637,18 @@ export default function DataSourcesPage() {
                     )
                   })}
 
+                  {/* Structured corporate events */}
+                  {testResult.source_type === 'corporate_events' && testResult.items.map((item, i) => {
+                    const ev = item as { symbol?: string; event_type?: string; title?: string; notice_date?: string; event_date?: string }
+                    return (
+                      <div key={i} className="flex items-start gap-2 p-2 rounded-lg bg-accent/30">
+                        <span className="text-[11px] font-mono text-muted-foreground/80 flex-shrink-0">{ev.event_type || 'event'}</span>
+                        <span className="text-[12px] text-foreground flex-1">{ev.title}</span>
+                        <span className="text-[11px] text-muted-foreground flex-shrink-0">{ev.notice_date || ev.event_date}</span>
+                      </div>
+                    )
+                  })}
+
                   {/* Quote type */}
                   {testResult.source_type === 'quote' && testResult.items.map((item, i) => {
                     const quoteItem = item as { symbol?: string; name?: string; price?: number; change_pct?: number }
@@ -688,6 +707,91 @@ export default function DataSourcesPage() {
                           <span className="text-[11px] text-muted-foreground">PE {fundItem.pe_ttm?.toFixed(2) ?? '-'}</span>
                           <span className="text-[11px] text-muted-foreground">PB {fundItem.pb?.toFixed(2) ?? '-'}</span>
                           <span className="text-[11px] text-muted-foreground">ROE {fundItem.roe?.toFixed(2) ?? '-'}%</span>
+                        </div>
+                      </div>
+                    )
+                  })}
+
+                  {/* Valuation history type */}
+                  {testResult.source_type === 'valuation_history' && testResult.items.map((item, i) => {
+                    const valItem = item as { symbol?: string; date?: string; pe_ttm?: number; pb?: number; source?: string }
+                    return (
+                      <div key={i} className="flex items-center justify-between p-2 rounded-lg bg-accent/30">
+                        <span className="text-[12px] font-medium text-foreground">{valItem.symbol}</span>
+                        <div className="flex items-center gap-3">
+                          <span className="text-[11px] text-muted-foreground">PE {valItem.pe_ttm?.toFixed(2) ?? '-'}</span>
+                          <span className="text-[11px] text-muted-foreground">PB {valItem.pb?.toFixed(2) ?? '-'}</span>
+                          <span className="text-[11px] text-muted-foreground">{valItem.date} · {valItem.source}</span>
+                        </div>
+                      </div>
+                    )
+                  })}
+
+                  {/* Consensus type */}
+                  {testResult.source_type === 'consensus' && testResult.items.map((item, i) => {
+                    const consensusItem = item as { symbol?: string; fiscal_year?: number; eps_avg?: number; analyst_count?: number; source?: string }
+                    return (
+                      <div key={i} className="flex items-center justify-between p-2 rounded-lg bg-accent/30">
+                        <span className="text-[12px] font-medium text-foreground">{consensusItem.symbol} · FY{consensusItem.fiscal_year}</span>
+                        <div className="flex items-center gap-3">
+                          <span className="text-[11px] text-muted-foreground">{t('configuration:dataSources.result.epsValue', { value: consensusItem.eps_avg?.toFixed(2) ?? '-' })}</span>
+                          <span className="text-[11px] text-muted-foreground">{t('configuration:dataSources.result.analystCount', { count: consensusItem.analyst_count ?? 0 })}</span>
+                          <span className="text-[11px] text-muted-foreground">{consensusItem.source}</span>
+                        </div>
+                      </div>
+                    )
+                  })}
+
+                  {/* Listing info type */}
+                  {testResult.source_type === 'listing_info' && testResult.items.map((item, i) => {
+                    const listingItem = item as { symbol?: string; name?: string; ipo_date?: string; out_date?: string; status?: string; source?: string }
+                    return (
+                      <div key={i} className="flex items-center justify-between p-2 rounded-lg bg-accent/30">
+                        <span className="text-[12px] font-medium text-foreground">{listingItem.symbol} {listingItem.name}</span>
+                        <div className="flex items-center gap-3">
+                          <span className="text-[11px] text-muted-foreground">{t('configuration:dataSources.result.ipoDate', { date: listingItem.ipo_date || '-' })}</span>
+                          <span className="text-[11px] text-muted-foreground">{listingItem.status} · {listingItem.source}</span>
+                        </div>
+                      </div>
+                    )
+                  })}
+
+                  {/* Risk warning list type */}
+                  {testResult.source_type === 'st_symbols' && testResult.items.map((item, i) => {
+                    const stItem = item as { symbol?: string; name?: string; observed_at?: string; source?: string }
+                    return (
+                      <div key={i} className="flex items-center justify-between p-2 rounded-lg bg-accent/30">
+                        <span className="text-[12px] font-medium text-foreground">{stItem.symbol} {stItem.name}</span>
+                        <span className="text-[11px] text-muted-foreground">{stItem.observed_at} · {stItem.source}</span>
+                      </div>
+                    )
+                  })}
+
+                  {/* Industry history type */}
+                  {testResult.source_type === 'industry_history' && testResult.items.map((item, i) => {
+                    const industryItem = item as { symbol?: string; industry_code?: string; l1_name?: string; l2_name?: string; start_date?: string; source?: string }
+                    return (
+                      <div key={i} className="flex items-center justify-between p-2 rounded-lg bg-accent/30">
+                        <span className="text-[12px] font-medium text-foreground">{industryItem.symbol} · {industryItem.l2_name || industryItem.l1_name || industryItem.industry_code}</span>
+                        <span className="text-[11px] text-muted-foreground">{industryItem.start_date} · {industryItem.source}</span>
+                      </div>
+                    )
+                  })}
+
+                  {/* Market daily type */}
+                  {testResult.source_type === 'market_daily' && testResult.items.map((item, i) => {
+                    const barItem = item as { symbol?: string; date?: string; close?: number; prev_close?: number; volume?: number; turnover?: number; trade_status?: string }
+                    return (
+                      <div key={i} className="flex items-center justify-between p-2 rounded-lg bg-accent/30">
+                        <span className="text-[12px] font-medium text-foreground">{barItem.symbol} · {t('configuration:dataSources.result.tradeDate', { date: barItem.date || '-' })}</span>
+                        <div className="flex items-center gap-3">
+                          <span className="text-[11px] text-muted-foreground">{barItem.close?.toFixed(2) ?? '-'}</span>
+                          <span className="text-[11px] text-muted-foreground">{formatNumber(barItem.volume ?? 0, { notation: 'compact', maximumFractionDigits: 2 })}</span>
+                          <span className="text-[11px] text-muted-foreground">
+                            {barItem.trade_status === 'trading'
+                              ? t('configuration:dataSources.result.statusTrading')
+                              : t('configuration:dataSources.result.statusSuspended')}
+                          </span>
                         </div>
                       </div>
                     )

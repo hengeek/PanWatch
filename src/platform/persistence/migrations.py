@@ -2401,6 +2401,67 @@ def _m147_left_side_snapshot_counters_and_pe_observation(conn: Connection) -> No
         _add_column_if_missing(conn, table, column, sql)
 
 
+def _m149_left_side_pe_percentile(conn: Connection) -> None:
+    """Add point-in-time PE history percentile fields used by the left-side board."""
+    for table, column, sql in (
+        ("left_side_ranking_snapshots", "valuation_checked",
+         "ALTER TABLE left_side_ranking_snapshots ADD COLUMN valuation_checked INTEGER DEFAULT 0"),
+        ("left_side_ranking_snapshots", "valuation_errors",
+         "ALTER TABLE left_side_ranking_snapshots ADD COLUMN valuation_errors INTEGER DEFAULT 0"),
+        ("left_side_ranking_snapshots", "pe_percentile_passed",
+         "ALTER TABLE left_side_ranking_snapshots ADD COLUMN pe_percentile_passed INTEGER DEFAULT 0"),
+        ("left_side_ranking_snapshots", "pe_percentile_missing",
+         "ALTER TABLE left_side_ranking_snapshots ADD COLUMN pe_percentile_missing INTEGER DEFAULT 0"),
+        ("left_side_ranking_snapshots", "valuation_coverage",
+         "ALTER TABLE left_side_ranking_snapshots ADD COLUMN valuation_coverage TEXT DEFAULT '{}'"),
+        ("left_side_ranking_items", "pe_percentile",
+         "ALTER TABLE left_side_ranking_items ADD COLUMN pe_percentile REAL"),
+        ("left_side_ranking_items", "pe_percentile_window",
+         "ALTER TABLE left_side_ranking_items ADD COLUMN pe_percentile_window INTEGER"),
+        ("left_side_ranking_items", "pe_percentile_samples",
+         "ALTER TABLE left_side_ranking_items ADD COLUMN pe_percentile_samples INTEGER"),
+        ("left_side_ranking_items", "pe_percentile_status",
+         "ALTER TABLE left_side_ranking_items ADD COLUMN pe_percentile_status TEXT DEFAULT 'pending'"),
+        ("left_side_ranking_items", "pe_history_start",
+         "ALTER TABLE left_side_ranking_items ADD COLUMN pe_history_start TEXT DEFAULT ''"),
+        ("left_side_ranking_items", "pe_history_observed_at",
+         "ALTER TABLE left_side_ranking_items ADD COLUMN pe_history_observed_at TEXT DEFAULT ''"),
+        ("left_side_ranking_items", "pe_history_value",
+         "ALTER TABLE left_side_ranking_items ADD COLUMN pe_history_value REAL"),
+        ("left_side_ranking_items", "pe_history_source",
+         "ALTER TABLE left_side_ranking_items ADD COLUMN pe_history_source TEXT DEFAULT ''"),
+    ):
+        _add_column_if_missing(conn, table, column, sql)
+    _create_index_if_missing(
+        conn,
+        "ix_left_side_item_snapshot_pe_percentile",
+        "CREATE INDEX IF NOT EXISTS ix_left_side_item_snapshot_pe_percentile "
+        "ON left_side_ranking_items(snapshot_id, pe_percentile)",
+    )
+
+
+def _m150_left_side_consensus(conn: Connection) -> None:
+    """Add consensus forecast and forward valuation fields to left-side snapshots."""
+    for table, column, sql in (
+        ("left_side_ranking_snapshots", "consensus_checked",
+         "ALTER TABLE left_side_ranking_snapshots ADD COLUMN consensus_checked INTEGER DEFAULT 0"),
+        ("left_side_ranking_snapshots", "consensus_errors",
+         "ALTER TABLE left_side_ranking_snapshots ADD COLUMN consensus_errors INTEGER DEFAULT 0"),
+    ):
+        _add_column_if_missing(conn, table, column, sql)
+    for table in ("left_side_ranking_items", "left_side_candidate_reviews"):
+        for column, sql in (
+            ("forward_pe", f"ALTER TABLE {table} ADD COLUMN forward_pe REAL"),
+            ("peg", f"ALTER TABLE {table} ADD COLUMN peg REAL"),
+            ("consensus_eps", f"ALTER TABLE {table} ADD COLUMN consensus_eps REAL"),
+            ("consensus_year", f"ALTER TABLE {table} ADD COLUMN consensus_year INTEGER"),
+            ("analyst_count", f"ALTER TABLE {table} ADD COLUMN analyst_count INTEGER"),
+            ("consensus_source", f"ALTER TABLE {table} ADD COLUMN consensus_source TEXT DEFAULT ''"),
+            ("consensus_observed_at", f"ALTER TABLE {table} ADD COLUMN consensus_observed_at TEXT DEFAULT ''"),
+        ):
+            _add_column_if_missing(conn, table, column, sql)
+
+
 def _m148_watch_groups(conn: Connection) -> None:
     """Create synchronized user watch groups and their stock membership rows."""
     conn.execute(text("""
@@ -2425,6 +2486,131 @@ CREATE TABLE IF NOT EXISTS watch_group_members (
     _create_index_if_missing(conn, "ix_watch_groups_sort", "CREATE INDEX ix_watch_groups_sort ON watch_groups(sort_order, id)")
     _create_index_if_missing(conn, "ix_watch_group_members_stock", "CREATE INDEX ix_watch_group_members_stock ON watch_group_members(stock_id)")
     _create_index_if_missing(conn, "ux_watch_groups_name_ci", "CREATE UNIQUE INDEX ux_watch_groups_name_ci ON watch_groups(lower(name))")
+
+
+def _m151_market_events(conn: Connection) -> None:
+    """Create the structured corporate-event store and its dedupe/query indexes."""
+    conn.execute(text("""
+CREATE TABLE IF NOT EXISTS market_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source VARCHAR(32) NOT NULL,
+  external_id VARCHAR(160) NOT NULL,
+  event_type VARCHAR(32) NOT NULL,
+  symbol VARCHAR(16) NOT NULL DEFAULT '',
+  name VARCHAR(80) NOT NULL DEFAULT '',
+  title VARCHAR(500) NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  event_date VARCHAR(10),
+  notice_date VARCHAR(10),
+  importance INTEGER NOT NULL DEFAULT 0,
+  url VARCHAR(500) NOT NULL DEFAULT '',
+  payload JSON NOT NULL DEFAULT '{}',
+  observed_at DATETIME,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+)
+"""))
+    _create_index_if_missing(
+        conn,
+        "ux_market_events_source_external",
+        "CREATE UNIQUE INDEX ux_market_events_source_external ON market_events(source, external_id)",
+    )
+    _create_index_if_missing(
+        conn,
+        "ix_market_events_symbol_notice",
+        "CREATE INDEX ix_market_events_symbol_notice ON market_events(symbol, notice_date)",
+    )
+    _create_index_if_missing(
+        conn,
+        "ix_market_events_type_notice",
+        "CREATE INDEX ix_market_events_type_notice ON market_events(event_type, notice_date)",
+    )
+
+
+def _m152_event_alerts(conn: Connection) -> None:
+    """Create event-alert rules, hits and the separate delivery outbox."""
+    conn.execute(text("""
+CREATE TABLE IF NOT EXISTS event_alert_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name VARCHAR(120) NOT NULL DEFAULT '',
+  enabled BOOLEAN NOT NULL DEFAULT 1,
+  scope VARCHAR(24) NOT NULL DEFAULT 'all_watchlist',
+  symbols JSON NOT NULL DEFAULT '[]',
+  event_types JSON NOT NULL DEFAULT '[]',
+  min_importance INTEGER NOT NULL DEFAULT 1,
+  notify_channel_ids JSON NOT NULL DEFAULT '[]',
+  cooldown_minutes INTEGER NOT NULL DEFAULT 60,
+  max_triggers_per_day INTEGER NOT NULL DEFAULT 5,
+  expire_at DATETIME,
+  last_trigger_at DATETIME,
+  trigger_count_today INTEGER NOT NULL DEFAULT 0,
+  trigger_date VARCHAR(10) NOT NULL DEFAULT '',
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+)
+"""))
+    conn.execute(text("""
+CREATE TABLE IF NOT EXISTS event_alert_hits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  rule_id INTEGER NOT NULL REFERENCES event_alert_rules(id) ON DELETE CASCADE,
+  event_id INTEGER NOT NULL REFERENCES market_events(id) ON DELETE CASCADE,
+  trigger_snapshot JSON NOT NULL DEFAULT '{}',
+  notify_success BOOLEAN NOT NULL DEFAULT 0,
+  notify_error VARCHAR(500) NOT NULL DEFAULT '',
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT uq_event_alert_rule_event UNIQUE (rule_id, event_id)
+)
+"""))
+    conn.execute(text("""
+CREATE TABLE IF NOT EXISTS event_alert_deliveries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  hit_id INTEGER NOT NULL REFERENCES event_alert_hits(id) ON DELETE CASCADE,
+  channel_key VARCHAR(64) NOT NULL,
+  channel_id INTEGER,
+  event_id VARCHAR(160) NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  next_attempt_at DATETIME,
+  lease_until DATETIME,
+  lease_token VARCHAR(64) NOT NULL DEFAULT '',
+  error_code VARCHAR(64) NOT NULL DEFAULT '',
+  delivered_at DATETIME,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+)
+"""))
+    _create_index_if_missing(
+        conn,
+        "ix_event_alert_enabled",
+        "CREATE INDEX ix_event_alert_enabled ON event_alert_rules(enabled)",
+    )
+    _create_index_if_missing(
+        conn,
+        "ix_event_alert_hits_rule_created",
+        "CREATE INDEX ix_event_alert_hits_rule_created ON event_alert_hits(rule_id, created_at)",
+    )
+    _create_index_if_missing(
+        conn,
+        "ix_event_alert_delivery_due",
+        "CREATE INDEX ix_event_alert_delivery_due ON event_alert_deliveries(status, next_attempt_at, lease_until)",
+    )
+
+
+def _m153_left_side_universe_filters(conn: Connection) -> None:
+    """Record ST source and new-listing exclusion counts on left-side snapshots."""
+    for column, sql in (
+        ("excluded_new_listing_count",
+         "ALTER TABLE left_side_ranking_snapshots ADD COLUMN excluded_new_listing_count INTEGER DEFAULT 0"),
+        ("universe_filter_source",
+         "ALTER TABLE left_side_ranking_snapshots ADD COLUMN universe_filter_source TEXT DEFAULT ''"),
+        ("universe_filter_observed_at",
+         "ALTER TABLE left_side_ranking_snapshots ADD COLUMN universe_filter_observed_at TEXT DEFAULT ''"),
+        ("listing_filter_source",
+         "ALTER TABLE left_side_ranking_snapshots ADD COLUMN listing_filter_source TEXT DEFAULT ''"),
+    ):
+        _add_column_if_missing(conn, "left_side_ranking_snapshots", column, sql)
 
 
 MIGRATIONS: tuple[Migration, ...] = (
@@ -2476,6 +2662,11 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(146, "left_side_pe_review", _m146_left_side_pe_review),
     Migration(147, "left_side_snapshot_counters_and_pe_observation", _m147_left_side_snapshot_counters_and_pe_observation),
     Migration(148, "watch_groups", _m148_watch_groups),
+    Migration(149, "left_side_pe_percentile", _m149_left_side_pe_percentile),
+    Migration(150, "left_side_consensus", _m150_left_side_consensus),
+    Migration(151, "market_events", _m151_market_events),
+    Migration(152, "event_alerts", _m152_event_alerts),
+    Migration(153, "left_side_universe_filters", _m153_left_side_universe_filters),
 )
 
 

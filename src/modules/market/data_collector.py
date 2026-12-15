@@ -34,6 +34,13 @@ logger = logging.getLogger(__name__)
 _TEST_SYMBOL_LIMIT = 10
 
 
+def _latest_completed_cn_trading_day() -> str:
+    """最近一个已收盘的 A 股交易日;日历未知时返回空,由调用方要求显式日期。"""
+    from src.platform.scheduling.trading_calendar import latest_completed_trading_day
+
+    return latest_completed_trading_day("CN")
+
+
 @dataclass
 class CollectorResult:
     """采集结果"""
@@ -540,6 +547,9 @@ class DataCollectorManager:
                     else f"未获取到事件数据（lookback={lookback_days}d）",
                 )
 
+        elif source.type == "corporate_events":
+            return await self._test_corporate_events_source(source)
+
         elif source.type == "flash_news":
             return await self._test_flash_news_source(source)
 
@@ -561,6 +571,24 @@ class DataCollectorManager:
         elif source.type == "northbound":
             return await self._test_northbound_source(source)
 
+        elif source.type == "valuation_history":
+            return await self._test_valuation_history_source(source)
+
+        elif source.type == "consensus":
+            return await self._test_consensus_source(source)
+
+        elif source.type == "listing_info":
+            return await self._test_listing_info_source(source)
+
+        elif source.type == "st_symbols":
+            return await self._test_st_symbols_source(source)
+
+        elif source.type == "industry_history":
+            return await self._test_industry_history_source(source)
+
+        elif source.type == "market_daily":
+            return await self._test_market_daily_source(source)
+
         return CollectorResult(
             success=False, error=f"不支持的数据源类型: {source.type}"
         )
@@ -577,6 +605,13 @@ class DataCollectorManager:
     _SHAREHOLDERS_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["shareholders"]
     _DIVIDEND_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["dividend"]
     _NORTHBOUND_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["northbound"]
+    _VALUATION_HISTORY_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["valuation_history"]
+    _CONSENSUS_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["consensus"]
+    _CORPORATE_EVENTS_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["corporate_events"]
+    _LISTING_INFO_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["listing_info"]
+    _ST_SYMBOLS_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["st_symbols"]
+    _INDUSTRY_HISTORY_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["industry_history"]
+    _MARKET_DAILY_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["market_daily"]
 
     async def _test_kline_source(
         self, source: DataSource, test_symbols: list[str]
@@ -810,6 +845,346 @@ class DataCollectorManager:
             ],
             count=len(items),
             error="" if items else "未获取到基本面数据",
+        )
+
+    async def _test_valuation_history_source(self, source: DataSource) -> CollectorResult:
+        """按 provider 测试估值历史源:走包内单源 Engine,只查最近 30 天的 CN 标的。"""
+        from datetime import date, timedelta
+
+        from marketdata import MarketData, SourceConfig, StaticConfigProvider, Symbol
+
+        if source.provider not in self._VALUATION_HISTORY_PACKAGE_VENDORS:
+            return CollectorResult(
+                success=False,
+                error=f"provider {source.provider} 无对应 vendor，包内未实现该估值历史源",
+            )
+
+        syms = [s for s in (source.test_symbols or list(DEFAULT_TEST_SYMBOLS)) if Symbol.parse(s).market.value == "CN"][:2]
+        if not syms:
+            return CollectorResult(success=False, error="请配置 A 股测试股票代码")
+
+        cfg = source.config or {}
+        md = MarketData(
+            config=StaticConfigProvider(
+                {
+                    "valuation_history": [
+                        SourceConfig(vendor=source.provider, config=cfg, enabled=True)
+                    ]
+                }
+            )
+        )
+        end = date.today()
+        try:
+            results = []
+            for symbol in syms:
+                points = await asyncio.to_thread(
+                    md.valuation_history,
+                    symbol,
+                    start_date=(end - timedelta(days=30)).isoformat(),
+                    end_date=end.isoformat(),
+                )
+                last = points[-1] if points else None
+                if last is not None:
+                    results.append(
+                        {
+                            "symbol": symbol,
+                            "date": last.date,
+                            "pe_ttm": last.pe_ttm,
+                            "pb": last.pb,
+                            "source": last.source,
+                        }
+                    )
+        except Exception as e:
+            return CollectorResult(success=False, error=str(e))
+
+        return CollectorResult(
+            success=len(results) > 0,
+            data=results,
+            count=len(results),
+            error="" if results else "未获取到估值历史数据（北交所可能不受支持）",
+        )
+
+    async def _test_consensus_source(self, source: DataSource) -> CollectorResult:
+        """按 provider 测试一致预期源:走包内单源 Engine,只查一只 CN 标的。"""
+        from marketdata import MarketData, SourceConfig, StaticConfigProvider, Symbol
+
+        if source.provider not in self._CONSENSUS_PACKAGE_VENDORS:
+            return CollectorResult(
+                success=False,
+                error=f"provider {source.provider} 无对应 vendor，包内未实现该一致预期源",
+            )
+
+        syms = [s for s in (source.test_symbols or list(DEFAULT_TEST_SYMBOLS)) if Symbol.parse(s).market.value == "CN"][:1]
+        if not syms:
+            return CollectorResult(success=False, error="请配置 A 股测试股票代码")
+
+        cfg = source.config or {}
+        md = MarketData(
+            config=StaticConfigProvider(
+                {
+                    "consensus": [
+                        SourceConfig(vendor=source.provider, config=cfg, enabled=True)
+                    ]
+                }
+            )
+        )
+        try:
+            items = await asyncio.to_thread(md.consensus, syms[0])
+        except Exception as e:
+            return CollectorResult(success=False, error=str(e))
+
+        return CollectorResult(
+            success=len(items) > 0,
+            data=[
+                {
+                    "symbol": item.symbol,
+                    "fiscal_year": item.fiscal_year,
+                    "eps_avg": item.eps_avg,
+                    "analyst_count": item.analyst_count,
+                    "source": item.source,
+                }
+                for item in items[:10]
+            ],
+            count=len(items),
+            error="" if items else "未获取到一致预期数据（页面结构可能变化）",
+        )
+
+    async def _test_listing_info_source(self, source: DataSource) -> CollectorResult:
+        """按 provider 测试上市信息源:只查两只 CN 标的。"""
+        from marketdata import MarketData, SourceConfig, StaticConfigProvider, Symbol
+
+        if source.provider not in self._LISTING_INFO_PACKAGE_VENDORS:
+            return CollectorResult(
+                success=False,
+                error=f"provider {source.provider} 无对应 vendor，包内未实现该上市信息源",
+            )
+        syms = [s for s in (source.test_symbols or list(DEFAULT_TEST_SYMBOLS)) if Symbol.parse(s).market.value == "CN"][:2]
+        if not syms:
+            return CollectorResult(success=False, error="请配置 A 股测试股票代码")
+        md = MarketData(
+            config=StaticConfigProvider(
+                {
+                    "listing_info": [
+                        SourceConfig(vendor=source.provider, config=source.config or {}, enabled=True)
+                    ]
+                }
+            )
+        )
+        try:
+            items = await asyncio.to_thread(md.listing_info, syms)
+        except Exception as e:
+            return CollectorResult(success=False, error=str(e))
+        return CollectorResult(
+            success=len(items) > 0,
+            data=[
+                {
+                    "symbol": item.symbol,
+                    "name": item.name,
+                    "ipo_date": item.ipo_date,
+                    "out_date": item.out_date,
+                    "status": item.status,
+                    "source": item.source,
+                }
+                for item in items[:10]
+            ],
+            count=len(items),
+            error="" if items else "未获取到上市信息（北交所可能不受支持）",
+        )
+
+    async def _test_st_symbols_source(self, source: DataSource) -> CollectorResult:
+        """按 provider 测试风险警示名单:市场级,取最近可用交易日。"""
+        from marketdata import MarketData, SourceConfig, StaticConfigProvider
+
+        if source.provider not in self._ST_SYMBOLS_PACKAGE_VENDORS:
+            return CollectorResult(
+                success=False,
+                error=f"provider {source.provider} 无对应 vendor，包内未实现该风险警示源",
+            )
+        cfg = source.config or {}
+        md = MarketData(
+            config=StaticConfigProvider(
+                {
+                    "st_symbols": [
+                        SourceConfig(vendor=source.provider, config=cfg, enabled=True)
+                    ]
+                }
+            )
+        )
+        try:
+            items = await asyncio.to_thread(
+                md.st_symbols, day=cfg.get("test_day") or None
+            )
+        except Exception as e:
+            return CollectorResult(success=False, error=str(e))
+        return CollectorResult(
+            success=len(items) > 0,
+            data=[
+                {
+                    "symbol": item.symbol,
+                    "name": item.name,
+                    "observed_at": item.observed_at,
+                    "source": item.source,
+                }
+                for item in items[:20]
+            ],
+            count=len(items),
+            error="" if items else "未获取到 ST 名单（非交易日或源不可用）",
+        )
+
+    async def _test_industry_history_source(self, source: DataSource) -> CollectorResult:
+        """按 provider 测试申万行业历史;未配置 xls 地址时给出明确提示。"""
+        from marketdata import MarketData, SourceConfig, StaticConfigProvider, Symbol
+
+        if source.provider not in self._INDUSTRY_HISTORY_PACKAGE_VENDORS:
+            return CollectorResult(
+                success=False,
+                error=f"provider {source.provider} 无对应 vendor，包内未实现该行业历史源",
+            )
+        cfg = source.config or {}
+        if not (cfg.get("xls_url") or cfg.get("xls_path")):
+            return CollectorResult(
+                success=False,
+                error="未配置 xls_url 或 xls_path，无法读取申万行业分类文件",
+            )
+        syms = [s for s in (source.test_symbols or list(DEFAULT_TEST_SYMBOLS)) if Symbol.parse(s).market.value == "CN"][:2]
+        if not syms:
+            return CollectorResult(success=False, error="请配置 A 股测试股票代码")
+        md = MarketData(
+            config=StaticConfigProvider(
+                {
+                    "industry_history": [
+                        SourceConfig(vendor=source.provider, config=cfg, enabled=True)
+                    ]
+                }
+            )
+        )
+        try:
+            items = await asyncio.to_thread(md.industry_history, syms)
+        except Exception as e:
+            return CollectorResult(success=False, error=str(e))
+        return CollectorResult(
+            success=len(items) > 0,
+            data=[
+                {
+                    "symbol": item.symbol,
+                    "industry_code": item.industry_code,
+                    "l1_name": item.l1_name,
+                    "l2_name": item.l2_name,
+                    "start_date": item.start_date,
+                    "source": item.source,
+                }
+                for item in items[:20]
+            ],
+            count=len(items),
+            error="" if items else "未获取到申万行业历史数据",
+        )
+
+    async def _test_market_daily_source(self, source: DataSource) -> CollectorResult:
+        """测试盘后日线包:按 test_date 或最近已收盘交易日校验日期与包完整性。"""
+        from marketdata import MarketData, SourceConfig, StaticConfigProvider
+
+        if source.provider not in self._MARKET_DAILY_PACKAGE_VENDORS:
+            return CollectorResult(
+                success=False,
+                error=f"provider {source.provider} 无对应 vendor，包内未实现该盘后日线源",
+            )
+        cfg = source.config or {}
+        if not (cfg.get("zip_url") or cfg.get("zip_path")):
+            return CollectorResult(
+                success=False,
+                error="未配置 zip_url 或 zip_path，无法读取盘后日线包",
+            )
+        test_date = str(cfg.get("test_date") or "").strip()
+        if not test_date:
+            test_date = _latest_completed_cn_trading_day() or ""
+        if not test_date:
+            return CollectorResult(
+                success=False,
+                error="无法确定最近已收盘交易日，请在配置中填写 test_date (YYYY-MM-DD)",
+            )
+        md = MarketData(
+            config=StaticConfigProvider(
+                {
+                    "market_daily": [
+                        SourceConfig(vendor=source.provider, config=cfg, enabled=True)
+                    ]
+                }
+            )
+        )
+        try:
+            resp = await asyncio.to_thread(md.market_daily_response, test_date)
+        except Exception as e:
+            return CollectorResult(success=False, error=str(e))
+        bars = resp.data or []
+        return CollectorResult(
+            success=resp.ok and len(bars) > 0,
+            data=[
+                {
+                    "symbol": bar.symbol,
+                    "date": bar.date,
+                    "close": bar.close,
+                    "prev_close": bar.prev_close,
+                    "volume": bar.volume,
+                    "turnover": bar.turnover,
+                    "trade_status": bar.trade_status,
+                }
+                for bar in bars[:20]
+            ],
+            count=len(bars),
+            error="" if bars else (resp.error or f"盘后包不包含 {test_date} 的日线数据"),
+        )
+
+    async def _test_corporate_events_source(self, source: DataSource) -> CollectorResult:
+        """按 provider 测试结构化事件源:单只 CN 标的、较长窗口,避免近期无事件误判。"""
+        from marketdata import MarketData, SourceConfig, StaticConfigProvider, Symbol
+
+        if source.provider not in self._CORPORATE_EVENTS_PACKAGE_VENDORS:
+            return CollectorResult(
+                success=False,
+                error=f"provider {source.provider} 无对应 vendor，包内未实现该事件源",
+            )
+
+        syms = [s for s in (source.test_symbols or list(DEFAULT_TEST_SYMBOLS)) if Symbol.parse(s).market.value == "CN"][:1]
+        if not syms:
+            return CollectorResult(success=False, error="请配置 A 股测试股票代码")
+
+        cfg = source.config or {}
+        event_types = cfg.get("event_types") or None
+        md = MarketData(
+            config=StaticConfigProvider(
+                {
+                    "corporate_events": [
+                        SourceConfig(vendor=source.provider, config=cfg, enabled=True)
+                    ]
+                }
+            )
+        )
+        try:
+            # 测试窗口放宽到 365 天,只验证连通性与字段解析,不代表生产同步窗口。
+            events = await asyncio.to_thread(
+                md.corporate_events,
+                syms,
+                since_days=365,
+                event_types=event_types,
+            )
+        except Exception as e:
+            return CollectorResult(success=False, error=str(e))
+
+        return CollectorResult(
+            success=len(events) > 0,
+            data=[
+                {
+                    "symbol": event.symbol,
+                    "event_type": event.event_type,
+                    "title": event.title[:80],
+                    "notice_date": event.notice_date,
+                    "event_date": event.event_date,
+                    "source": event.source,
+                }
+                for event in events[:20]
+            ],
+            count=len(events),
+            error="" if events else "未获取到结构化事件数据（窗口 365 天）",
         )
 
     async def _test_dragon_tiger_source(self, source: DataSource) -> CollectorResult:

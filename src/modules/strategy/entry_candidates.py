@@ -9,11 +9,12 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import and_, case, func, or_
 
 from src.modules.automation.agent_catalog import RETIRED_AGENT_NAMES
+from src.modules.strategy.market_factors import compute_market_factors, rank_market_factors
 from src.platform.runtime.config import Settings
 from src.platform.marketdata.collectors.discovery_collector import EastMoneyDiscoveryCollector
 from src.platform.marketdata.collectors.kline_collector import KlineCollector
 from src.platform.persistence.json_safe import to_jsonable
-from src.platform.marketdata.marketdata_client import md_stock_data
+from src.platform.marketdata.marketdata_client import get_market_data, md_stock_data
 from src.platform.notifications.notifier import get_global_proxy
 from src.platform.scheduling.timezone import to_iso_with_tz, utc_now
 from src.platform.marketdata.models import MarketCode
@@ -884,6 +885,96 @@ def _load_market_scan_snapshot_inputs(
     return out
 
 
+def _load_market_daily_seed_inputs(
+    *, market: str, symbols: list[str], limit: int
+) -> dict[str, dict]:
+    """收盘后用全市场盘后日线做横截面排序;未配置/失败/盘中返回空,由 quote 兜底。
+
+    优先请求全市场(不传 `symbols`),按成交额与振幅的横截面分位排序取前
+    `limit` 只;全市场请求失败时退回种子股票池,并把池内缺失标的标记为
+    `missing`,不把停牌/缺数据伪装成不存在。
+    """
+    if (market or "").strip().upper() != "CN" or not symbols or limit <= 0:
+        return {}
+    from src.platform.scheduling.trading_calendar import latest_market_daily_trading_day
+
+    trade_date = latest_market_daily_trading_day()
+    if not trade_date:
+        return {}
+    bars = []
+    full_market = True
+    try:
+        bars = get_market_data().market_daily(trade_date)
+    except Exception as e:
+        logger.warning(f"全市场盘后日线种子拉取失败({trade_date}): {e}")
+        bars = []
+    if not bars:
+        full_market = False
+        try:
+            bars = get_market_data().market_daily(trade_date, symbols=symbols)
+        except Exception as e:
+            logger.warning(f"盘后日线种子拉取失败({trade_date}): {e}")
+            return {}
+    if not bars:
+        return {}
+
+    factors = compute_market_factors(
+        bars,
+        universe=None if full_market else symbols,
+        date=trade_date,
+    )
+    ranked = rank_market_factors(factors, limit=int(limit))
+    if not ranked:
+        return {}
+
+    selected = [factor.symbol for factor in ranked]
+    names: dict[str, str] = {}
+    try:
+        db = SessionLocal()
+        try:
+            rows = (
+                db.query(Stock.symbol, Stock.name)
+                .filter(Stock.market == "CN", Stock.symbol.in_(selected))
+                .all()
+            )
+            names = {str(symbol).strip(): (name or "").strip() for symbol, name in rows}
+        finally:
+            db.close()
+    except Exception as e:
+        logger.debug(f"盘后日线种子读取股票名称失败: {e}")
+
+    out: dict[str, dict] = {}
+    for factor in ranked:
+        out[f"CN:{factor.symbol}"] = {
+            "symbol": factor.symbol,
+            "market": "CN",
+            "stock_name": names.get(factor.symbol) or factor.symbol,
+            "candidate_source": "market_scan",
+            "source_agent": "market_scan",
+            "source_suggestion_id": None,
+            "source_trace_id": "",
+            "quote_seed": {
+                "current_price": factor.close,
+                "change_pct": factor.change_pct,
+                "turnover": factor.turnover,
+                "volume": factor.volume,
+            },
+            "meta": {
+                "source": "market_scan_market_daily",
+                "trade_date": factor.date or trade_date,
+                "trade_status": factor.trade_status,
+                "exchange": factor.exchange,
+                "activity_score": factor.activity_score,
+                "turnover_percentile": factor.turnover_percentile,
+                "change_percentile": factor.change_percentile,
+                "change_pct_basis": "raw_previous_close",
+                "universe": "full_market" if full_market else "seed_symbols",
+                "collected_at": to_iso_with_tz(utc_now()),
+            },
+        }
+    return out
+
+
 def _load_market_scan_seed_inputs(*, market: str, limit: int) -> dict[str, dict]:
     if limit <= 0:
         return {}
@@ -895,17 +986,22 @@ def _load_market_scan_seed_inputs(*, market: str, limit: int) -> dict[str, dict]
     )
     if not symbols:
         return {}
+    out = _load_market_daily_seed_inputs(market=mkt, symbols=symbols, limit=limit)
     try:
         rows = md_stock_data(symbols, _to_market(mkt).value)
     except Exception as e:
         logger.warning(f"市场扫描种子池拉取失败({mkt}): {e}")
         rows = []
-    out: dict[str, dict] = {}
     for row in rows or []:
         symbol = (getattr(row, "symbol", "") or "").strip()
         if not symbol:
             continue
         key = f"{mkt}:{symbol}"
+        if key in out:
+            name = (getattr(row, "name", "") or "").strip()
+            if name:
+                out[key]["stock_name"] = name
+            continue
         quote = {
             "current_price": _safe_float(getattr(row, "current_price", None)),
             "change_pct": _safe_float(getattr(row, "change_pct", None)),

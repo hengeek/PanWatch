@@ -11,8 +11,14 @@ discovery/index 是市场级、非 symbol 模型,不进 Engine/不进 DataSource
 
 from __future__ import annotations
 
+from marketdata.vendors.baostock_listing import (
+    BaostockListingInfoVendor,
+    BaostockRiskWarningVendor,
+)
+from marketdata.vendors.baostock_valuation import BaostockValuationVendor
 from marketdata.vendors.capital_flow import EastmoneyCapitalFlowVendor, SinaCapitalFlowVendor
 from marketdata.vendors.eastmoney import EastmoneyQuoteVendor
+from marketdata.vendors.eastmoney_corporate_events import EastmoneyCorporateEventsVendor
 from marketdata.vendors.events import EventsVendor
 from marketdata.vendors.fundamentals import EastmoneyFundamentalsVendor, TencentFundamentalsVendor
 from marketdata.vendors.flash_news import (
@@ -40,6 +46,9 @@ from marketdata.vendors.news import (
 from marketdata.vendors.northbound import HexinNorthboundVendor
 from marketdata.vendors.sina import SinaQuoteVendor
 from marketdata.vendors.tencent import TencentQuoteVendor
+from marketdata.vendors.sw_industry_history import SwIndustryHistoryVendor
+from marketdata.vendors.tdx_market_daily import TdxMarketDailyVendor
+from marketdata.vendors.ths_consensus import ThsConsensusVendor
 from marketdata.vendors.yfinance import YFinanceQuoteVendor
 
 # 各数据类型 → {vendor name: vendor 类}。注意:vendor 的 import 本身是廉价的
@@ -64,9 +73,30 @@ VENDOR_CLASSES_BY_TYPE: dict[str, dict[str, type]] = {
     "events": {
         "eastmoney": EventsVendor,
     },
+    "corporate_events": {
+        "eastmoney": EastmoneyCorporateEventsVendor,
+    },
     "fundamentals": {
         "tencent": TencentFundamentalsVendor,
         "eastmoney": EastmoneyFundamentalsVendor,
+    },
+    "valuation_history": {
+        "baostock": BaostockValuationVendor,
+    },
+    "listing_info": {
+        "baostock": BaostockListingInfoVendor,
+    },
+    "industry_history": {
+        "sw": SwIndustryHistoryVendor,
+    },
+    "st_symbols": {
+        "baostock": BaostockRiskWarningVendor,
+    },
+    "market_daily": {
+        "tdx": TdxMarketDailyVendor,
+    },
+    "consensus": {
+        "ths": ThsConsensusVendor,
     },
     "flash_news": {
         "cls": ClsFlashNewsVendor,

@@ -33,12 +33,14 @@ def test_filter_applies_before_top30_and_pagination_across_boards_and_snapshots(
         # A new blank review must not silently clear a known unresolved risk.
         db.add(LeftSideCandidateReview(snapshot_id='new',symbol='000001',name='金科股份',updated_at=datetime(2026,11,10)))
         db.commit()
-        for board in rankings.BOARDS:
+        for board, (_, direction) in rankings.BOARDS.items():
             result=get_rankings(board=board,snapshot_id='new',offset=0,limit=30,db=db)
             assert result['total']==32
             assert len(result['items'])==30
-            assert result['items'][0]['symbol']=='000002'
-            assert result['items'][-1]['symbol']=='000031'
+            expected = [f'{index:06}' for index in range(2, 34)]
+            if direction == 'asc':
+                expected = list(reversed(expected))
+            assert [item['symbol'] for item in result['items']] == expected[:30]
             assert result['risk_excluded_count']==2
         payload,symbols=workflows._boards_payload(db,db.get(LeftSideRankingSnapshot,'new'))
         assert '000000' not in symbols and '000001' not in symbols

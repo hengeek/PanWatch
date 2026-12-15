@@ -371,6 +371,43 @@ def test_market_research_tools_use_marketdata_contracts(monkeypatch):
     engine.dispose()
 
 
+def test_corporate_events_tool_reads_synced_rows():
+    from src.platform.persistence.models import MarketEvent
+
+    engine, session = _session()
+    session.add(MarketEvent(
+        source="eastmoney",
+        external_id="earnings:1",
+        event_type="earnings_forecast",
+        symbol="600519",
+        name="贵州茅台",
+        title="贵州茅台 业绩预告：预增",
+        summary="预计同比增加",
+        event_date="2026-09-30",
+        notice_date="2026-10-20",
+        importance=3,
+        url="https://data.eastmoney.com/yjyg/",
+        payload={"forecast_type": "预增"},
+    ))
+    session.commit()
+    registry = assistant_tools.build_panwatch_tool_registry(session)
+
+    result = asyncio.run(
+        registry.execute(
+            "get_corporate_events",
+            _request(),
+            {"symbol": "600519", "event_type": "earnings_forecast", "since_days": 365},
+        )
+    )
+
+    assert result.ok
+    assert result.data["count"] == 1
+    assert result.data["items"][0]["notice_date"] == "2026-10-20"
+    assert result.data["items"][0]["source"] == "eastmoney"
+    session.close()
+    engine.dispose()
+
+
 def test_kline_summary_tool_returns_compact_summary(monkeypatch):
     class _Collector:
         def __init__(self, _market):

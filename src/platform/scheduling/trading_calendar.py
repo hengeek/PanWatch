@@ -18,6 +18,9 @@ logger = logging.getLogger(__name__)
 _RECENT_OPEN_DAYS: dict[str, frozenset[date]] = {}
 _WARMED_ON: date | None = None
 _FALLBACK_TZ = "Asia/Shanghai"
+# 盘后数据/结算并非收盘瞬间就绪(如 CN 盘后包约 15:58 更新),留出缓冲。
+DEFAULT_SETTLEMENT_MINUTES = 60
+MARKET_DAILY_READY_AFTER = time(16, 15)
 
 
 def reset_cache() -> None:
@@ -67,6 +70,62 @@ def is_trading_day(market, d: date | datetime | None = None) -> bool:
         return False
     holidays = HOLIDAYS.get((code.value, target.year))
     return holidays is not None and target not in holidays
+
+
+def latest_completed_trading_day(
+    market,
+    dt: datetime | None = None,
+    *,
+    settle_minutes: int = DEFAULT_SETTLEMENT_MINUTES,
+) -> str:
+    """最近一个“数据已就绪”的交易日(YYYY-MM-DD)。
+
+    收盘后还需等待 `settle_minutes`(默认 60 分钟)才把当日视为完成,避免
+    15:00~16:00 之间拿到尚未更新的盘后数据;开盘前、盘中、结算窗口内以及
+    非交易日都回退到上一交易日。日历未知时返回空字符串,调用方不得猜测日期。
+    """
+    code = _to_market_code(market)
+    if code is None:
+        return ""
+    now = dt.astimezone(_market_tz(code)) if dt is not None else _now_in_market_tz(code)
+    if not calendar_known(code, now):
+        return ""
+    day = now.date()
+    sessions = trading_sessions(code, day)
+    completed_today = False
+    if sessions:
+        close_at = datetime.combine(day, sessions[-1].end, _market_tz(code))
+        completed_today = now >= close_at + timedelta(minutes=max(0, settle_minutes))
+    if not completed_today:
+        day -= timedelta(days=1)
+    for _ in range(15):
+        if is_trading_day(code, day):
+            return day.isoformat()
+        day -= timedelta(days=1)
+    return ""
+
+
+def latest_market_daily_trading_day(dt: datetime | None = None) -> str:
+    """最近可用于通达信盘后日线的交易日。
+
+    官方包曾在 15:58 才更新,发现页在 CN 收盘后 16:15 前仍使用上一交易日;
+    16:15 后再读取当日包。该门槛只作用于盘后日线,不改变其他采集器的结算时间。
+    """
+    code = _to_market_code("CN")
+    if code is None:
+        return ""
+    tz = _market_tz(code)
+    now = dt.astimezone(tz) if dt is not None and dt.tzinfo else (
+        dt.replace(tzinfo=tz) if dt is not None else _now_in_market_tz(code)
+    )
+    if is_trading_day(code, now) and now.time() < MARKET_DAILY_READY_AFTER:
+        sessions = trading_sessions(code, now.date())
+        if sessions:
+            before_close = datetime.combine(now.date(), sessions[-1].end, tz) - timedelta(
+                minutes=1
+            )
+            return latest_completed_trading_day(code, before_close)
+    return latest_completed_trading_day(code, now)
 
 
 def refresh_blocking() -> bool:

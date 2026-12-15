@@ -9,7 +9,8 @@ import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
 
 const PAGE_SIZE = 30
-const BOARD_GROUPS: Array<{ key: 'low' | 'drawdown'; boards: LeftSideBoard[] }> = [
+const BOARD_GROUPS: Array<{ key: 'valuation' | 'low' | 'drawdown'; boards: LeftSideBoard[] }> = [
+  { key: 'valuation', boards: ['pe_percentile'] },
   { key: 'low', boards: ['low_composite', 'low_60', 'low_250', 'low_1000'] },
   { key: 'drawdown', boards: ['drawdown_10', 'drawdown_30', 'drawdown_90'] },
 ]
@@ -26,8 +27,14 @@ function progressOf(snapshot: LeftSideSnapshot | null): number {
   if (snapshot.phase === 'fundamentals' && snapshot.universe_total > 0) {
     return Math.min(45, Math.round(snapshot.fundamentals_checked / snapshot.universe_total * 45))
   }
+  if (snapshot.phase === 'valuation' && snapshot.pe_passed > 0) {
+    return 45 + Math.min(15, Math.round(snapshot.valuation_checked / snapshot.pe_passed * 15))
+  }
   if (snapshot.phase === 'history' && snapshot.pe_passed > 0) {
-    return 45 + Math.min(50, Math.round(snapshot.history_checked / snapshot.pe_passed * 50))
+    return 60 + Math.min(35, Math.round(snapshot.history_checked / snapshot.pe_passed * 35))
+  }
+  if (snapshot.phase === 'consensus' && snapshot.history_passed > 0) {
+    return 95 + Math.min(4, Math.round(snapshot.consensus_checked / snapshot.history_passed * 4))
   }
   return snapshot.status === 'running' ? 5 : 0
 }
@@ -109,6 +116,12 @@ export default function LeftSideStrategyPage() {
   const page = Math.floor(offset / PAGE_SIZE) + 1
   const isDrawdown = board.startsWith('drawdown')
   const boardTitle = useMemo(() => tr(`boards.${board}`), [board, tr])
+  const percentileLabel = (item: LeftSideRankingItem) => {
+    if (item.pe_percentile_status === 'ok') {
+      return tr('percentileStatus.ok', { window: item.pe_percentile_window ?? 0, samples: item.pe_percentile_samples ?? 0 })
+    }
+    return tr(`percentileStatus.${item.pe_percentile_status || 'pending'}`)
+  }
 
   const startRefresh = async () => {
     setStarting(true)
@@ -207,10 +220,11 @@ export default function LeftSideStrategyPage() {
 
       {activeSnapshot && (
         <>
-        <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <section className="grid grid-cols-2 gap-3 xl:grid-cols-5">
           {[
-            { label: tr('universe'), value: activeSnapshot.universe_total, icon: Database, detail: `${activeSnapshot.excluded_st_count} ${tr('stExcluded')}` },
+            { label: tr('universe'), value: activeSnapshot.universe_total, icon: Database, detail: `${activeSnapshot.excluded_st_count} ${tr('stExcluded')} · ${activeSnapshot.excluded_new_listing_count} ${tr('newListingExcluded')}` },
             { label: tr('pePassed'), value: activeSnapshot.pe_passed, icon: CheckCircle2, detail: `${activeSnapshot.fundamentals_checked} ${tr('fundamentals_checked')}` },
+            { label: tr('pePercentilePassed'), value: activeSnapshot.pe_percentile_passed, icon: LineChart, detail: `${activeSnapshot.valuation_checked} ${tr('valuation_checked')}` },
             { label: tr('historyReady'), value: activeSnapshot.history_passed, icon: LineChart, detail: `${activeSnapshot.history_checked} ${tr('history_checked')}` },
             { label: tr('riskPending'), value: activeSnapshot.risk_pending_count, icon: ShieldAlert, detail: activeSnapshot.status === 'partial' ? tr('status.partial') : tr('pending') },
           ].map(({ label, value, icon: Icon, detail }) => (
@@ -226,6 +240,9 @@ export default function LeftSideStrategyPage() {
           ))}
         </section>
         <div className="text-[10px] leading-4 text-muted-foreground">{tr('universeStatus', { observedAt: activeSnapshot.universe_observed_at || '—', age: activeSnapshot.universe_age_seconds == null ? '—' : Math.floor(activeSnapshot.universe_age_seconds / 3600), source: activeSnapshot.universe_source || '—', coverage: activeSnapshot.coverage_status || 'unverified' })}</div>
+        <div className="text-[10px] leading-4 text-muted-foreground">{tr('universeFilterStatus', { stSource: activeSnapshot.universe_filter_source || '—', stObserved: activeSnapshot.universe_filter_observed_at || '—', stCount: activeSnapshot.excluded_st_count || 0, days: activeSnapshot.min_listing_days || 0, newCount: activeSnapshot.excluded_new_listing_count || 0, listingSource: activeSnapshot.listing_filter_source || '—' })}</div>
+        <div className="text-[10px] leading-4 text-muted-foreground">{tr('valuationStatus', { source: String(activeSnapshot.valuation_coverage?.source || '—'), window: String(activeSnapshot.valuation_coverage?.window_years || '—'), checked: activeSnapshot.valuation_checked, errors: activeSnapshot.valuation_errors, rejected: String(activeSnapshot.valuation_coverage?.rejected ?? 0), missing: activeSnapshot.pe_percentile_missing })}</div>
+        <div className="text-[10px] leading-4 text-muted-foreground">{tr('consensusStatus', { checked: activeSnapshot.consensus_checked, errors: activeSnapshot.consensus_errors })}</div>
         </>
       )}
 
@@ -296,13 +313,15 @@ export default function LeftSideStrategyPage() {
           </div>
         ) : (
           <div className="scrollbar overflow-x-auto border-t border-border/50">
-            <table className="w-full min-w-[900px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[1160px] border-collapse text-left text-xs">
               <thead className="bg-accent/35 text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
                 <tr>
                   <th className="px-4 py-3 font-medium sm:px-6">{tr('columns.rank')}</th>
                   <th className="px-4 py-3 font-medium">{tr('columns.stock')}</th>
                   <th className="px-4 py-3 text-right font-medium">{tr('columns.close')}</th>
                   <th className="px-4 py-3 text-right font-medium">{tr('columns.pe')}</th>
+                  <th className="px-4 py-3 text-right font-medium">{tr('columns.pePercentile')}</th>
+                  <th className="px-4 py-3 text-right font-medium">{tr('columns.forwardPe')}</th>
                   {!isDrawdown && <th className="px-4 py-3 text-right font-medium">{tr('columns.low60')}</th>}
                   {!isDrawdown && <th className="px-4 py-3 text-right font-medium">{tr('columns.low250')}</th>}
                   {!isDrawdown && board === 'low_1000' && <th className="px-4 py-3 text-right font-medium">{tr('columns.low1000')}</th>}
@@ -328,6 +347,20 @@ export default function LeftSideStrategyPage() {
                         <div>{fmt(item.pe_ttm, 2)}</div>
                         <div className="mt-0.5 text-[9px] text-muted-foreground">{item.pe_observed_at ? item.pe_observed_at.replace('T', ' ').slice(0, 16) : '—'}</div>
                         <div className="mt-0.5 text-[9px] text-muted-foreground">{item.pe_source || '—'}</div>
+                      </td>
+                      <td
+                        className={`px-4 py-3.5 text-right font-mono ${board === 'pe_percentile' ? 'font-semibold text-primary' : ''}`}
+                        title={`${tr('peHistoryObserved')}: ${item.pe_history_observed_at || '—'} · ${tr('peHistoryProvider')}: ${item.pe_history_source || '—'}`}
+                      >
+                        <div>{item.pe_percentile == null ? '--' : `${item.pe_percentile.toFixed(1)}%`}</div>
+                        <div className="mt-0.5 text-[9px] text-muted-foreground">{percentileLabel(item)}</div>
+                      </td>
+                      <td
+                        className="px-4 py-3.5 text-right font-mono"
+                        title={`${tr('consensusEps')}: ${item.consensus_eps ?? '—'} · ${tr('consensusAnalysts')}: ${item.analyst_count ?? '—'} · ${item.consensus_source || '—'} ${item.consensus_observed_at || ''}`}
+                      >
+                        <div>{fmt(item.forward_pe, 2)}</div>
+                        <div className="mt-0.5 text-[9px] text-muted-foreground">{tr('columns.peg')} {fmt(item.peg, 2)}</div>
                       </td>
                       {!isDrawdown && <td className="px-4 py-3.5 text-right font-mono">{board === 'low_60' ? fmt(selectedLow) : fmt(item.low_60)}</td>}
                       {!isDrawdown && <td className="px-4 py-3.5 text-right font-mono">{board === 'low_250' ? fmt(selectedLow) : fmt(item.low_250)}</td>}

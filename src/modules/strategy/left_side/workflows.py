@@ -221,10 +221,35 @@ def get_or_create_review(db, snapshot_id: str, symbol: str) -> LeftSideCandidate
     review = db.query(LeftSideCandidateReview).filter_by(snapshot_id=snapshot_id, symbol=symbol).first()
     if review:
         return review
-    review = LeftSideCandidateReview(snapshot_id=snapshot_id, symbol=symbol, name=item.name)
+    review = LeftSideCandidateReview(
+        snapshot_id=snapshot_id,
+        symbol=symbol,
+        name=item.name,
+        forward_pe=item.forward_pe,
+        peg=item.peg,
+        consensus_eps=item.consensus_eps,
+        consensus_year=item.consensus_year,
+        analyst_count=item.analyst_count,
+        consensus_source=item.consensus_source or "",
+        consensus_observed_at=item.consensus_observed_at or "",
+    )
     db.add(review)
     db.flush()
     return review
+
+
+def _consensus_status(forward_pe, analyst_count) -> str:
+    if analyst_count is None:
+        return "unavailable"
+    from src.modules.strategy.left_side.rankings import PARAMETERS
+
+    if analyst_count < int(PARAMETERS["consensus_min_analysts"]):
+        return "low_coverage"
+    if forward_pe is None:
+        return "unavailable"
+    if forward_pe > float(PARAMETERS["forward_pe_warning"]):
+        return "high_forward_pe"
+    return "ok"
 
 
 def serialize_review(row: LeftSideCandidateReview, db=None) -> dict[str, Any]:
@@ -256,6 +281,23 @@ def serialize_review(row: LeftSideCandidateReview, db=None) -> dict[str, Any]:
         "pe_source": row.pe_source or "",
         "pe_evidence_url": row.pe_evidence_url or "",
         "pe_evidence": row.pe_evidence or "",
+        "forward_pe": row.forward_pe,
+        "peg": row.peg,
+        "consensus_eps": row.consensus_eps,
+        "consensus_year": row.consensus_year,
+        "analyst_count": row.analyst_count,
+        "consensus_source": row.consensus_source or "",
+        "consensus_observed_at": row.consensus_observed_at or "",
+        "consensus": {
+            "status": _consensus_status(row.forward_pe, row.analyst_count),
+            "fiscal_year": row.consensus_year,
+            "eps_avg": row.consensus_eps,
+            "analyst_count": row.analyst_count,
+            "forward_pe": row.forward_pe,
+            "peg": row.peg,
+            "source": row.consensus_source or "",
+            "observed_at": row.consensus_observed_at or "",
+        },
         "financial_status": row.financial_status,
         "financial_data": row.financial_data or {},
         "financial_source": row.financial_source or "",
@@ -507,18 +549,19 @@ def _financial_quality_input(review: LeftSideCandidateReview, signal_date: str) 
 
 
 def _boards_payload(db, snapshot: LeftSideRankingSnapshot, selected_symbols: list[str] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
-    from src.modules.strategy.left_side.rankings import BOARDS, visible_ranking_query
+    from src.modules.strategy.left_side.rankings import CANDIDATE_BOARDS, visible_ranking_query
 
     eligible_query, _ = visible_ranking_query(db, snapshot.id)
     if selected_symbols is not None and (not selected_symbols or len(selected_symbols) > 30 or len(set(selected_symbols)) != len(selected_symbols)):
         raise ValueError("候选评分必须指定1至30只不重复的股票")
     selected = set(selected_symbols) if selected_symbols is not None else None
     merged: dict[str, dict[str, Any]] = {}
-    for board, (field, _) in BOARDS.items():
+    for board, (field, direction) in CANDIDATE_BOARDS.items():
         col = getattr(LeftSideRankingItem, field)
+        order = col.asc() if direction == "asc" else col.desc()
         rows = (
             eligible_query.filter(col.is_not(None))
-            .order_by(col.desc(), LeftSideRankingItem.pe_ttm.asc(), LeftSideRankingItem.symbol.asc())
+            .order_by(order, LeftSideRankingItem.pe_ttm.asc(), LeftSideRankingItem.symbol.asc())
             .limit(None if selected is not None else 30)
             .all()
         )
@@ -532,6 +575,19 @@ def _boards_payload(db, snapshot: LeftSideRankingSnapshot, selected_symbols: lis
                 "pe_ttm": row.pe_ttm,
                 "pe_source": row.pe_source or "",
                 "pe_observed_at": row.pe_observed_at or "",
+                "pe_percentile": row.pe_percentile,
+                "pe_percentile_window": row.pe_percentile_window,
+                "pe_percentile_status": row.pe_percentile_status or "",
+                "pe_percentile_samples": row.pe_percentile_samples,
+                "pe_history_observed_at": row.pe_history_observed_at or "",
+                "pe_history_source": row.pe_history_source or "",
+                "forward_pe": row.forward_pe,
+                "peg": row.peg,
+                "consensus_eps": row.consensus_eps,
+                "consensus_year": row.consensus_year,
+                "analyst_count": row.analyst_count,
+                "consensus_source": row.consensus_source or "",
+                "consensus_observed_at": row.consensus_observed_at or "",
                 "low_composite": row.low_composite,
                 "low_60": row.low_60,
                 "low_250": row.low_250,

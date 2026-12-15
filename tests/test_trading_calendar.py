@@ -280,3 +280,41 @@ def test_上下文后验评估仅在夜间运行且不启动补跑(monkeypatch):
     fields = {field.name: str(field) for field in evaluate_job.trigger.fields}
     assert fields["hour"] == "4"
     assert fields["minute"] == "30"
+
+
+# ---------------------------------------------------------------------------
+# latest_completed_trading_day
+# ---------------------------------------------------------------------------
+
+
+def test_收盘后返回当日():
+    monday_close = datetime(2026, 8, 10, 16, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+    assert tc.latest_completed_trading_day("CN", monday_close) == "2026-08-10"
+
+
+def test_收盘结算窗口内仍回退上一交易日():
+    monday_just_closed = datetime(2026, 8, 10, 15, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
+    monday_before_ready = datetime(2026, 8, 10, 15, 59, tzinfo=ZoneInfo("Asia/Shanghai"))
+    assert tc.latest_completed_trading_day("CN", monday_just_closed) == "2026-08-07"
+    assert tc.latest_completed_trading_day("CN", monday_before_ready) == "2026-08-07"
+    assert (
+        tc.latest_completed_trading_day("CN", monday_before_ready, settle_minutes=30)
+        == "2026-08-10"
+    )
+
+
+def test_盘中和开盘前回退上一交易日():
+    monday_open = datetime(2026, 8, 10, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+    monday_pre = datetime(2026, 8, 10, 8, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+    assert tc.latest_completed_trading_day("CN", monday_open) == "2026-08-07"
+    assert tc.latest_completed_trading_day("CN", monday_pre) == "2026-08-07"
+
+
+def test_周末返回上周五():
+    saturday = datetime(2026, 8, 8, 12, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+    assert tc.latest_completed_trading_day("CN", saturday) == "2026-08-07"
+
+
+def test_日历未知时不猜测交易日():
+    future = datetime(2027, 3, 1, 16, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+    assert tc.latest_completed_trading_day("CN", future) == ""

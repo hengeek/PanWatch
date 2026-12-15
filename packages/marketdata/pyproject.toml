@@ -11,6 +11,8 @@ dependencies = ["httpx>=0.24"]
 
 [project.optional-dependencies]
 yfinance = ["yfinance>=0.2"]
+baostock = ["baostock>=0.8.9"]
+sw = ["xlrd>=2.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/marketdata"]

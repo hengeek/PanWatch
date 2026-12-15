@@ -309,6 +309,23 @@ def _evidence_and_facts(
                 fact_text = f"{prefix}：" + _localized(language, "，".join([item for item in [period_text, *values] if item]) + "。", ", ".join([item for item in [period_text, *values] if item]) + ".")
             if not period:
                 missing_data.append(_localized(language, f"{target} 基本面数据缺少报告期。", f"The fundamentals for {target} lack a reporting period."))
+        elif tool_name == "get_corporate_events":
+            items = data.get("items") if isinstance(data.get("items"), list) else []
+            count = int(_number(data.get("count")) or len(items))
+            since = str(data.get("since") or "").strip()
+            fact_text = _localized(
+                language,
+                f"{target or '全部标的'} 近 {since or '查询窗口'} 找到 {count} 条结构化公司事件。",
+                f"Found {count} structured corporate events for {target or 'all symbols'} since {since or 'the query window'}.",
+            )
+            if count == 0:
+                missing_data.append(
+                    _localized(
+                        language,
+                        "本地事件库在该窗口内没有记录；这不等于公司没有发生相关事件，需先同步或核对源侧公告。",
+                        "The local event store has no records in this window; this does not prove no relevant event occurred. Sync or verify the source announcements first.",
+                    )
+                )
         elif tool_name == "get_capital_flow":
             main_net = _number(data.get("main_net_inflow"))
             main_pct = _number(data.get("main_net_inflow_pct"))

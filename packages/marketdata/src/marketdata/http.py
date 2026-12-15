@@ -79,6 +79,90 @@ def throttle(host_key: str, min_interval_s: float, *, deadline: float | None = N
         time.sleep(wait)
 
 
+def market_download(
+    url: str,
+    dest: str,
+    *,
+    host_key: str,
+    headers: dict | None = None,
+    min_interval_s: float = 0.0,
+    timeout: float = 60.0,
+    retries: int = 1,
+    total_timeout: float = 600.0,
+    backoff: float = 1.0,
+    jitter: float = 0.25,
+    symbol: str = "",
+    log_label: str = "",
+    trust_env: bool = True,
+    follow_redirects: bool = True,
+    verify: bool = True,
+    proxy: str | None = None,
+) -> str | None:
+    """流式下载到 `dest`,避免大文件(如盘后包)整包进内存。
+
+    与 `market_get` 共享 host 节流、系统代理与退避重试语义;失败返回 None,
+    并保证不留下半截文件。
+    """
+    from pathlib import Path
+
+    path = Path(dest)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    effective_proxy = proxy
+    last_err: Any = None
+    deadline = time.monotonic() + max(0.0, total_timeout)
+    for attempt in range(max(1, retries + 1)):
+        if time.monotonic() >= deadline:
+            last_err = TimeoutError("market-data retry budget exhausted")
+            break
+        try:
+            throttle(host_key, min_interval_s, deadline=deadline)
+        except TimeoutError as exc:
+            last_err = exc
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            last_err = TimeoutError("market-data retry budget exhausted")
+            break
+        try:
+            if path.exists():
+                path.unlink()
+            with httpx.Client(
+                follow_redirects=follow_redirects,
+                timeout=min(timeout, remaining),
+                headers=headers,
+                trust_env=trust_env,
+                verify=verify,
+                **({"proxy": effective_proxy} if effective_proxy else {}),
+            ) as client:
+                with client.stream("GET", url) as resp:
+                    resp.raise_for_status()
+                    with path.open("wb") as handle:
+                        for chunk in resp.iter_bytes():
+                            handle.write(chunk)
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError("market-data download budget exhausted")
+            return str(path)
+        except Exception as e:
+            last_err = e
+            try:
+                if path.exists():
+                    path.unlink()
+            except OSError:
+                pass
+        if attempt < retries:
+            delay = min(backoff * (attempt + 1) + random.uniform(0, jitter),
+                        max(0.0, deadline - time.monotonic()))
+            if delay > 0:
+                time.sleep(delay)
+
+    if last_err is not None:
+        label = log_label or host_key
+        sym = f" symbol={symbol}" if symbol else ""
+        logger.warning(f"{label} 下载失败{sym}: {last_err}{source_suffix()}")
+        record_error(f"{label}{sym}: {type(last_err).__name__}: {last_err}")
+    return None
+
+
 def market_get(
     url: str,
     *,

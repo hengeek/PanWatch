@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict, is_dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from pan_agent import (
@@ -17,6 +17,7 @@ from pan_agent import (
 )
 from sqlalchemy.orm import Session
 
+from src.modules.market.event_service import EVENT_TYPES
 from src.modules.market.price_alert_service import (
     compact_alert_rule,
     create_alert_rule,
@@ -651,6 +652,15 @@ def build_panwatch_tool_registry(session: Session) -> ToolRegistry:
                 error_code="fundamentals_unavailable",
             )
         data = _json_safe(items[0])
+        consensus: list[object] = []
+        if market == MarketCode.CN:
+            try:
+                consensus = await asyncio.to_thread(
+                    lambda: get_market_data().consensus(symbol, market=market.value)
+                )
+            except Exception:  # noqa: BLE001 - 一致预期失败不阻断基本面结果
+                consensus = []
+        data["consensus"] = _json_safe(consensus)
         return ToolResult.success(
             summary=f"已获取 {market.value}:{symbol} 的基本面摘要。",
             data=data,
@@ -665,6 +675,73 @@ def build_panwatch_tool_registry(session: Session) -> ToolRegistry:
                 ),
             }],
             observed_at=datetime.now(UTC),
+        )
+
+    async def get_corporate_events(_request: RunRequest, arguments: dict) -> ToolResult:
+        from src.modules.market.event_service import event_to_dict, list_events
+
+        symbol = str(arguments.get("symbol") or "").strip().upper()
+        event_type = str(arguments.get("event_type") or "").strip()
+        if event_type and event_type not in EVENT_TYPES:
+            return ToolResult.failure(
+                summary="不支持的事件类型。", error_code="event_type_invalid"
+            )
+        since_days = arguments.get("since_days", 90)
+        if (
+            isinstance(since_days, bool)
+            or not isinstance(since_days, int)
+            or not 1 <= since_days <= 365
+        ):
+            return ToolResult.failure(
+                summary="since_days 必须为 1–365 的整数。",
+                error_code="since_days_invalid",
+            )
+        limit = arguments.get("limit", 20)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+            return ToolResult.failure(
+                summary="limit 必须为 1–50 的整数。", error_code="limit_invalid"
+            )
+        cutoff = (date.today() - timedelta(days=since_days)).isoformat()
+
+        def load(db):
+            rows = list_events(
+                db,
+                symbol=symbol or None,
+                event_type=event_type or None,
+                since=cutoff,
+                limit=limit,
+            )
+            return [event_to_dict(row) for row in rows]
+
+        try:
+            items = await run_db_operation(db_bind, load)
+        except Exception:  # noqa: BLE001 - persistence failures become controlled results
+            return ToolResult.failure(
+                summary="结构化事件数据暂时不可用。",
+                error_code="corporate_events_unavailable",
+            )
+        target = symbol or "全部标的"
+        observed_at = datetime.now(UTC)
+        latest = max(
+            (str(item.get("notice_date") or item.get("event_date") or "") for item in items),
+            default="",
+        )
+        return ToolResult.success(
+            summary=f"{target} 近 {since_days} 天找到 {len(items)} 条结构化公司事件"
+            + (f"（{event_type}）" if event_type else "")
+            + "；事件来自已同步到本地数据库的数据。",
+            data={
+                "symbol": symbol,
+                "event_type": event_type,
+                "since": cutoff,
+                "count": len(items),
+                "items": items,
+            },
+            sources=[{
+                "name": "PanWatch 结构化公司事件",
+                "as_of": latest or observed_at.isoformat(),
+            }],
+            observed_at=observed_at,
         )
 
     async def get_capital_flow(_request: RunRequest, arguments: dict) -> ToolResult:
@@ -1234,6 +1311,41 @@ def build_panwatch_tool_registry(session: Session) -> ToolRegistry:
     )
     registry.register(
         tool_spec(
+            name="get_corporate_events",
+            title="查询结构化公司事件",
+            description="查询已同步的业绩预告、机构调研、股东增减持、回购、质押或 IPO 事件。",
+            risk=ToolRisk.READ,
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "symbol": {
+                        "type": "string",
+                        "description": "可选股票代码，例如 600519；不填则查询全部已同步标的",
+                    },
+                    "event_type": {
+                        "type": "string",
+                        "enum": list(EVENT_TYPES),
+                        "description": "可选事件类型",
+                    },
+                    "since_days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 365,
+                        "default": 90,
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50,
+                        "default": 20,
+                    },
+                },
+            },
+        ),
+        get_corporate_events,
+    )
+    registry.register(
+        tool_spec(
             name="get_capital_flow",
             title="查询资金流向",
             description="查询一只股票的主力、超大单和大单等资金流向摘要。",
@@ -1446,6 +1558,7 @@ def build_panwatch_tool_registry(session: Session) -> ToolRegistry:
         "get_hot_boards",
         "get_board_stocks",
         "get_stock_fundamentals",
+        "get_corporate_events",
         "get_capital_flow",
         "get_dragon_tiger",
         "update_price_alert",

@@ -488,6 +488,11 @@ class ContextBuilder:
                 "quote": bool(pack and pack.quote),
                 "technical": bool(pack and pack.technical and not pack.technical.get("error")),
                 "events": bool(pack and pack.events and pack.events.items),
+                "events_structured": bool(
+                    pack
+                    and getattr(pack, "corporate_events", None)
+                    and pack.corporate_events.items
+                ),
                 "news_realtime": len(realtime_ranked) > 0,
                 "news_extended": len(extended_ranked) > 0,
                 "history_news": len(hist_ranked) > 0,
@@ -512,6 +517,14 @@ class ContextBuilder:
                 top_k=3,
                 importance_min=2,
             )
+            corporate_events = getattr(pack, "corporate_events", None) if pack else None
+            structured_events = [
+                dict(ev) for ev in ((corporate_events.items if corporate_events else [])[:8])
+            ]
+            structured_counts: dict[str, int] = {}
+            for item in structured_events:
+                key = str(item.get("event_type") or "unknown")
+                structured_counts[key] = structured_counts.get(key, 0) + 1
 
             # ② 个股相对大盘强度(指数按市场缓存一次)
             relative_strength = self._compute_relative_strength(
@@ -542,6 +555,16 @@ class ContextBuilder:
                     "history_topic": hist_topic,
                 },
                 "events": events_for_payload,
+                "events_structured": {
+                    "days": corporate_events.days if corporate_events else 0,
+                    "items": structured_events,
+                    "counts_by_type": structured_counts,
+                    "source": (getattr(pack, "sources", {}) or {}).get(
+                        "corporate_events", "unknown"
+                    )
+                    if pack
+                    else "unknown",
+                },
                 "constraints": constraints,
                 "memory": snapshot_memory,
                 "data_quality": quality,

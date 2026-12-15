@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
 import { useTranslation } from 'react-i18next'
 import PriceAlertFormDialog, { type AlertConditionItem, type PriceAlertFormState, type PriceAlertSubmitPayload } from '@panwatch/biz-ui/components/price-alert-form-dialog'
+import EventAlertsPanel from '@/components/price-alerts/EventAlertsPanel'
 import { useGuidedTour } from '@/components/onboarding/GuidedTour'
 import { getCurrentLocale } from '@/i18n'
 
@@ -127,6 +128,7 @@ export default function PriceAlertsPage() {
   const [retryingId, setRetryingId] = useState<number | null>(null)
   const [scanRunning, setScanRunning] = useState(false)
   const [prefillDone, setPrefillDone] = useState(false)
+  const [tab, setTab] = useState<'price' | 'events'>('price')
 
   const stockOptions = useMemo(() => stocks, [stocks])
 
@@ -326,6 +328,22 @@ export default function PriceAlertsPage() {
         <p className="text-[12px] md:text-[13px] text-muted-foreground mt-0.5 md:mt-1">{alertT('description')}</p>
       </div>
 
+      <div className="mb-4 flex gap-1 border-b border-border/40" role="tablist" aria-label={alertT('tabs.label')}>
+        {(['price', 'events'] as const).map(key => (
+          <button
+            key={key}
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+            className={`px-3 py-2 text-[13px] border-b-2 -mb-px transition-colors ${tab === key ? 'border-primary text-foreground font-medium' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+          >
+            {alertT(`tabs.${key}`)}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'events' ? <EventAlertsPanel channels={channels} stocks={stocks} /> : <>
+
       <div className="card p-4 mb-4 flex items-center justify-between gap-2">
         <div className="text-[12px] text-muted-foreground">{alertT('ruleCount', { count: rules.length })}</div>
         <div className="flex items-center gap-2">
@@ -456,6 +474,7 @@ export default function PriceAlertsPage() {
           </div>
         </DialogContent>
       </Dialog>
+      </>}
     </div>
   )
 }

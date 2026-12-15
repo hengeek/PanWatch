@@ -15,6 +15,7 @@ def test_package_vendors_by_type_content():
         "kline": frozenset({"tencent", "stooq", "eastmoney", "yahoo"}),
         "capital_flow": frozenset({"eastmoney", "sina"}),
         "events": frozenset({"eastmoney"}),
+        "corporate_events": frozenset({"eastmoney"}),
         "flash_news": frozenset({"cls", "sina", "eastmoney"}),
         "news": frozenset({"xueqiu", "eastmoney_news", "eastmoney"}),
         "fundamentals": frozenset({"tencent", "eastmoney"}),
@@ -23,6 +24,12 @@ def test_package_vendors_by_type_content():
         "shareholders": frozenset({"eastmoney"}),
         "dividend": frozenset({"eastmoney"}),
         "northbound": frozenset({"ths"}),
+        "valuation_history": frozenset({"baostock"}),
+        "consensus": frozenset({"ths"}),
+        "listing_info": frozenset({"baostock"}),
+        "industry_history": frozenset({"sw"}),
+        "st_symbols": frozenset({"baostock"}),
+        "market_daily": frozenset({"tdx"}),
     }
 
 
@@ -34,6 +41,7 @@ def test_package_vendors_by_type_matches_actual_engine_registration():
         "kline": md._kline_engine,
         "capital_flow": md._capital_flow_engine,
         "events": md._events_engine,
+        "corporate_events": md._corporate_events_engine,
         "flash_news": md._flash_news_engine,
         "fundamentals": md._fundamentals_engine,
         "dragon_tiger": md._dragon_tiger_engine,
@@ -41,6 +49,12 @@ def test_package_vendors_by_type_matches_actual_engine_registration():
         "shareholders": md._shareholders_engine,
         "dividend": md._dividend_engine,
         "northbound": md._northbound_engine,
+        "valuation_history": md._valuation_history_engine,
+        "consensus": md._consensus_engine,
+        "listing_info": md._listing_info_engine,
+        "industry_history": md._industry_history_engine,
+        "st_symbols": md._st_symbols_engine,
+        "market_daily": md._market_daily_engine,
     }
     for datatype, engine in engines.items():
         assert set(engine.vendors.keys()) == PACKAGE_VENDORS_BY_TYPE[datatype]

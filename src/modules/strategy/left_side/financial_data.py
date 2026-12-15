@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 _FETCH_LOCK = threading.Lock()
 _PEER_CACHE: dict[str, tuple[float, list[dict[str, Any]], list[dict[str, Any]]]] = {}
 _PEER_CACHE_TTL_SECONDS = 6 * 60 * 60
+_INDUSTRY_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
+_INDUSTRY_CACHE_TTL_SECONDS = 6 * 60 * 60
 
 _MISSING_FIELD_REASONS = {
     "annual_net_profit": "未取得信号日前已公告的最近年度归母净利润",
@@ -185,12 +187,52 @@ def _peer_tables(akshare: Any, report_period: date) -> tuple[list[dict[str, Any]
     return debt, results
 
 
+def _sw_industry_map(as_of: date) -> dict[str, str]:
+    """Signal-date Shenwan industry per symbol, cached per process.
+
+    Two rows can start on the same day; the later `start_date` wins. If the
+    configured source is unavailable, return {} and let the caller mark the
+    industry as not point-in-time instead of substituting current data.
+    """
+    key = as_of.isoformat()
+    cached = _INDUSTRY_CACHE.get(key)
+    now = time.monotonic()
+    if cached and now - cached[0] < _INDUSTRY_CACHE_TTL_SECONDS:
+        return cached[1]
+    try:
+        from src.platform.marketdata.marketdata_client import get_market_data
+
+        rows = get_market_data().industry_history(as_of=key)
+    except Exception:
+        logger.warning("Left-side Shenwan industry history unavailable", exc_info=True)
+        rows = []
+    starts: dict[str, str] = {}
+    industries: dict[str, str] = {}
+    for row in rows or []:
+        code = _normalize_code(getattr(row, "symbol", ""))
+        start = str(getattr(row, "start_date", "") or "")
+        name = str(
+            getattr(row, "l2_name", "")
+            or getattr(row, "l1_name", "")
+            or getattr(row, "industry_code", "")
+            or ""
+        ).strip()
+        if not code or not start or not name or start > key:
+            continue
+        if code not in starts or start >= starts[code]:
+            starts[code] = start
+            industries[code] = name
+    _INDUSTRY_CACHE[key] = (now, industries)
+    return industries
+
+
 def _peer_metrics(
     symbol: str,
     report_period: date,
     as_of: date,
     debt_rows: list[dict[str, Any]],
     results_rows: list[dict[str, Any]],
+    sw_industries: dict[str, str] | None = None,
 ) -> tuple[float | None, int | None, float | None, float | None, str | None]:
     code = _code(symbol)
     industries: dict[str, str] = {}
@@ -203,6 +245,10 @@ def _peer_metrics(
             if peer_code not in result_notice or notice >= result_notice[peer_code]:
                 industries[peer_code] = industry
                 result_notice[peer_code] = notice
+    # Shenwan history, when configured, overrides the report-disclosed grouping.
+    for peer_code, name in (sw_industries or {}).items():
+        if name:
+            industries[peer_code] = name
 
     debt_by_code: dict[str, dict[str, Any]] = {}
     debt_notice: dict[str, date] = {}
@@ -420,10 +466,11 @@ def fetch_financial_prefill(
             ]
             announcement_at = max((item for item in notices if item), default=None)
 
+            sw_industries = _sw_industry_map(as_of)
             try:
                 debt_rows, results_rows = _peer_tables(akshare_module, report_period)
                 debt_ratio, peer_count, debt_percentile, reported_cash, industry = _peer_metrics(
-                    code, report_period, as_of, debt_rows, results_rows
+                    code, report_period, as_of, debt_rows, results_rows, sw_industries
                 )
             except Exception:
                 logger.warning("Left-side same-period debt peer data unavailable for %s", code, exc_info=True)
@@ -449,6 +496,8 @@ def fetch_financial_prefill(
                 "short_term_debt": None,
                 "short_term_debt_details": debt_details,
                 "industry_group": industry,
+                "industry_source": "sw" if code in sw_industries else ("reported" if industry else ""),
+                "industry_point_in_time": bool(code in sw_industries),
                 "report_period": report_period.isoformat(),
                 "announcement_at": announcement_at.isoformat() if announcement_at else None,
                 "audit_opinion": str((annual_row or {}).get("OPINION_TYPE") or "").strip() or None,
@@ -458,6 +507,8 @@ def fetch_financial_prefill(
             }
 
             warnings: list[str] = []
+            if industry and not financial_data["industry_point_in_time"]:
+                warnings.append("未能确认信号日时点的申万行业分类;当前分组来自报告期披露,不得当作历史行业")
             missing_fields = [key for key, reason in _MISSING_FIELD_REASONS.items() if financial_data.get(key) in (None, "")]
             if "unrestricted_cash" in missing_fields:
                 warnings.append(_MISSING_FIELD_REASONS["unrestricted_cash"])

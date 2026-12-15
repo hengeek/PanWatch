@@ -375,6 +375,26 @@ def test_build_symbol_contexts_injects_new_keys(monkeypatch):
         technical={"trend": "多头"},
         news=SimpleNamespace(items=[]),
         events=events_snapshot,
+        corporate_events=SimpleNamespace(
+            days=30,
+            items=[
+                {
+                    "event_type": "earnings_forecast",
+                    "title": "贵州茅台 业绩预告：预增",
+                    "notice_date": "2026-10-20",
+                    "event_date": "2026-09-30",
+                    "importance": 3,
+                    "url": "https://data.eastmoney.com/yjyg/",
+                },
+                {
+                    "event_type": "holder_trade",
+                    "title": "贵州茅台 股东减持",
+                    "notice_date": "2026-10-18",
+                    "importance": 2,
+                },
+            ],
+        ),
+        sources={"corporate_events": "db"},
     )
     packs = {"600519": pack}
 
@@ -433,6 +453,16 @@ def test_build_symbol_contexts_injects_new_keys(monkeypatch):
     # ① 公告全文
     assert "content_fulltext" in payload["events"][0]
     assert len(payload["events"][0]["content_fulltext"]) <= 1000
+    # 结构化公司事件:保留最近条目与按类型计数,并标记本地同步来源
+    structured = payload["events_structured"]
+    assert structured["days"] == 30
+    assert structured["source"] == "db"
+    assert structured["counts_by_type"] == {
+        "earnings_forecast": 1,
+        "holder_trade": 1,
+    }
+    assert structured["items"][0]["notice_date"] == "2026-10-20"
+    assert payload["data_quality"]["coverage"]["events_structured"] is True
 
 
 def test_build_symbol_contexts_failsoft_when_index_missing(monkeypatch):
