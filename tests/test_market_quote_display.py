@@ -54,11 +54,13 @@ def test_half_days_close_early(market, day, hour):
 ])
 def test_daily_changes_follow_exchange_day(monkeypatch, day, hour, expected):
     freeze(monkeypatch, datetime.fromisoformat(day).replace(hour=hour, tzinfo=ZoneInfo("Asia/Shanghai")))
-    raw = {"current_price": 10.5, "prev_close": 10, "change_pct": 5, "change_amount": .5}
+    raw = {"current_price": 10.5, "prev_close": 10, "change_pct": 5, "change_amount": .5, "volume_ratio": 1.2, "source": "tencent"}
     result = _quote_to_response("600519", MarketCode.CN, raw)
     assert result["current_price"] == 10.5
     assert result["daily_move_status"] == expected
     assert result["change_pct"] == (5 if expected == "current" else None)
+    assert result["volume_ratio"] == 1.2
+    assert result["source"] == "tencent"
     assert raw["change_pct"] == 5  # Raw data for analysis/automation remains intact.
 
 

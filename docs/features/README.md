@@ -16,7 +16,7 @@
 | 编号 | 名称 | 状态 | 负责人 | 实施计划 | 更新时间 |
 |---|---|---|---|---|---|
 | [FEAT-001](FEAT-001-a-share-data-enrichment.md) | A 股数据接入增强 | in_progress | hengeek | [实施目录](../impls/FEAT-001-a-share-data-enrichment/README.md) | 2026-11-12 |
-| [FEAT-002](FEAT-002-market-center-and-stock-detail.md) | macOS 行情中心与个股详情 | draft | 待确认 | [plan](../impls/FEAT-002-market-center-and-stock-detail.plan.md) | 2026-11-12 |
+| [FEAT-002](FEAT-002-market-center-and-stock-detail.md) | macOS 行情中心与个股详情 | validating | 待确认 | [plan](../impls/FEAT-002-market-center-and-stock-detail.plan.md) | 2026-11-12 |
 
 ## 归档
 

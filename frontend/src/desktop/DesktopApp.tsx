@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { Activity, ArrowDown, ArrowUp, Bell, BellRing, ChevronDown, Clock3, Eye, EyeOff, ExternalLink, FolderPlus, LayoutDashboard, LineChart, ListFilter, LockKeyhole, Menu, MoreHorizontal, RefreshCw, Search, Settings2, TrendingUp, X } from 'lucide-react'
+import { Activity, ArrowDown, ArrowLeft, ArrowUp, BarChart3, Bell, BellRing, ChevronDown, Clock3, Eye, EyeOff, ExternalLink, FolderPlus, LayoutDashboard, LineChart, ListFilter, LockKeyhole, Menu, MoreHorizontal, RefreshCw, Search, Settings2, TrendingUp, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@panwatch/base-ui/components/ui/dialog'
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
 import StockPriceAlertPanel from '@panwatch/biz-ui/components/stock-price-alert-panel'
-import { desktopApi, type Account, type AttributionItem, type DesktopConfig, type Insight, type KlineResponse, type Market, type NotificationItem, type NotificationPage, type Portfolio, type PortfolioAiReview, type PortfolioBenchmark, type PortfolioDiagnostics, type Position, type Quote, type Stock, type StrategySignalSummary } from './api'
+import { desktopApi, type Account, type AttributionItem, type DesktopConfig, type Insight, type KlineResponse, type Market, type NotificationItem, type NotificationPage, type Portfolio, type PortfolioAiReview, type PortfolioBenchmark, type PortfolioDiagnostics, type Position, type Quote, type Stock, type StockRef, type StrategySignalSummary } from './api'
 import type { WatchGroup } from '@panwatch/api/watch-groups'
+import { currencyFor, currencyText, keyFor, numberText, signedPercent, tone, validToday } from './lib/format'
+import MarketCenter from './pages/MarketCenter'
+import MarketStockDetail from './pages/StockDetail'
 
- type Page = 'watch' | 'messages' | 'portfolio'
+type Page = 'watch' | 'market' | 'messages' | 'portfolio'
 type SortKey = 'manual' | 'name' | 'price' | 'change' | 'pnl' | 'weight'
 type SortDirection = 'asc' | 'desc'
 type ColumnKey = 'daily' | 'cost' | 'shares' | 'weight'
@@ -31,18 +34,7 @@ type DisplayRow = {
 }
 type MiniSnapshot = { privacy: boolean; updated: string; rows: Array<{ key: string; name: string; symbol: string; market: string; price: number | null; change: number | null; pnl: number | null }> }
 
-const marketCode = (market: string) => market.toUpperCase()
-const currencyFor = (market: string) => market === 'US' ? 'USD' : market === 'HK' ? 'HKD' : 'CNY'
-const numberText = (value: number | null | undefined, locale: string, digits = 2) => value == null || !Number.isFinite(value)
-  ? '—'
-  : new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value)
-const signedPercent = (value: number | null | undefined, locale: string) => value == null ? '—' : `${value > 0 ? '+' : ''}${numberText(value, locale)}%`
-const tone = (value: number | null | undefined) => value == null || value === 0 ? 'flat' : value > 0 ? 'gain' : 'loss'
-const keyFor = (market: string, symbol: string) => `${marketCode(market)}:${symbol}`
-const validToday = (quote: Quote | undefined, market: Market | undefined) => !!quote && quote.daily_move_status === 'current' && market?.status === 'trading' && (!quote.quote_date || quote.quote_date === market.local_date)
-const currencyText = (value: number | null | undefined, locale: string, currency = 'CNY') => value == null
-  ? '—'
-  : new Intl.NumberFormat(locale, { style: 'currency', currency, maximumFractionDigits: 2 }).format(value)
+const MAX_RECENT_STOCKS = 6
 
 export default function DesktopApp() {
   const { t } = useTranslation('desktop')
@@ -62,7 +54,7 @@ export default function DesktopApp() {
   const [loginBusy, setLoginBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [notice, setNotice] = useState('')
-  const [page, setPage] = useState<Page>('watch')
+  const [page, setPage] = useState<Page>('market')
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null)
   const [stocks, setStocks] = useState<Stock[]>([])
   const [watchGroups, setWatchGroups] = useState<WatchGroup[]>([])
@@ -106,6 +98,9 @@ export default function DesktopApp() {
   const [portfolioBusy, setPortfolioBusy] = useState(false)
   const [aiReviewBusy, setAiReviewBusy] = useState(false)
   const [miniSnapshot, setMiniSnapshot] = useState<MiniSnapshot | null>(null)
+  const [marketStock, setMarketStock] = useState<StockRef | null>(null)
+  const [recentStocks, setRecentStocks] = useState<StockRef[]>([])
+  const [marketRefreshTick, setMarketRefreshTick] = useState(0)
 
   const refreshInFlight = useRef(false)
   const refreshFailures = useRef(0)
@@ -177,6 +172,7 @@ export default function DesktopApp() {
       setGroupsReady(groupsResult.ok)
       const updated = new Date().toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
       setLastUpdated(updated)
+      setMarketRefreshTick(value => value + 1)
       setNotice('')
       refreshFailures.current = 0
       const allPnl = nextPortfolio.total?.total_pnl
@@ -381,7 +377,7 @@ export default function DesktopApp() {
     let current = true
     setDetailKlines(null); setDetailInsight(null); setDetailStrategySignals([]); setDetailStrategyBusy(true)
     setDetailBusy(true)
-    const klineRequest = desktopApi.klines(selectedRow.stock.symbol, selectedRow.market, 20, controller.signal)
+    const klineRequest = desktopApi.klines(selectedRow.stock.symbol, selectedRow.market, 20, '1d', controller.signal)
       .then(value => { if (current) setDetailKlines(value) })
       .catch(() => { if (current) setDetailKlines(null) })
     const insightRequest = desktopApi.stockInsight(selectedRow.stock.symbol, selectedRow.market, controller.signal)
@@ -494,7 +490,7 @@ export default function DesktopApp() {
     setLoginBusy(true); setLoginError('')
     try {
       await desktopApi.connect(server.trim(), username.trim(), password, rememberSession)
-      setPassword(''); setConnected(true); setPage('watch')
+      setPassword(''); setConnected(true); setPage('market')
       setConfig(current => current ? { ...current, server, rememberSession, sessionAvailable: rememberSession } : current)
     } catch (error) { setLoginError(error instanceof Error ? error.message : tr('login.failed')) }
     finally { setLoginBusy(false) }
@@ -616,12 +612,23 @@ export default function DesktopApp() {
     </form>
   </section></main>
 
-  const selectPage = (target: Page) => { setPage(target); setNotice('') }
-  return <main className="desktop-shell">
+  const selectPage = (target: Page) => { setPage(target); if (target === 'market') setMarketStock(null); setNotice('') }
+
+  const openMarketStock = (stock: StockRef) => {
+    setRecentStocks(current => [stock, ...current.filter(item => keyFor(item.market, item.symbol) !== keyFor(stock.market, stock.symbol))].slice(0, MAX_RECENT_STOCKS))
+    setMarketStock(stock)
+    setPage('market')
+    setNotice('')
+  }
+
+  const openWatchPage = () => { setPage('watch'); setSelection('watch'); setNotice('') }
+  return <main className={page === 'market' ? 'desktop-shell market-mode' : 'desktop-shell'}>
     <header className="topbar">
       <div className="titlemark"><span className="mark"><TrendingUp size={16}/></span><b>PanWatch</b><span className="desk-tag">{tr('brand.desktop')}</span></div>
+      {page === 'market' && marketStock && <button className="topbar-back" onClick={() => setMarketStock(null)} aria-label={tr('marketCenter.back')} title={tr('marketCenter.back')}><ArrowLeft size={16}/></button>}
       <nav className="topnav" aria-label={tr('nav.label')}>
         <button className={page === 'watch' ? 'nav-active' : ''} onClick={() => selectPage('watch')}><LayoutDashboard size={15}/>{tr('nav.watch')}</button>
+        <button className={page === 'market' ? 'nav-active' : ''} onClick={() => selectPage('market')}><BarChart3 size={15}/>{tr('nav.market')}</button>
         <button className={page === 'messages' ? 'nav-active' : ''} onClick={() => selectPage('messages')}><Bell size={15}/>{tr('nav.messages')}{unreadCount > 0 && <i>{unreadCount}</i>}</button>
         <button className={page === 'portfolio' ? 'nav-active' : ''} onClick={() => selectPage('portfolio')}><Activity size={15}/>{tr('nav.portfolio')}</button>
       </nav>
@@ -632,7 +639,10 @@ export default function DesktopApp() {
       </div>
     </header>
 
-    <section className="summarybar">
+    {page === 'market' ? (marketStock
+      ? <MarketStockDetail stock={marketStock} stocks={stocks} quotes={quotes} markets={markets} portfolio={portfolio} locale={locale} tr={tr} privacy={privacy} onBack={() => setMarketStock(null)} onOpenStock={openMarketStock} onOpenWatch={openWatchPage} onOpenWeb={route => void desktopApi.openWeb(route)} onWatchlistChanged={() => void refresh()}/>
+      : <MarketCenter stocks={stocks} quotes={quotes} markets={markets} recentStocks={recentStocks} unreadCount={unreadCount} refreshing={refreshing} refreshTick={marketRefreshTick} locale={locale} tr={tr} onRefresh={() => void refresh()} onOpenStock={openMarketStock} onOpenWatch={openWatchPage} onOpenMessages={() => setPage('messages')}/>)
+      : <><section className="summarybar">
       <button className="account-select" title={tr('summary.switchAccount')} onClick={cycleAccount}><ChevronDown size={14}/>{summaryAccount?.name ?? tr('summary.allAccounts')}</button>
       <div className="metric"><label>{tr('summary.marketValue')}</label><strong>{privacy ? '••••••' : currencyText(summaryValue, locale)}</strong></div>
       <div className="metric"><label>{tr('summary.floatingPnl')}</label><strong className={tone(summaryPnl)}>{privacy ? '••••••' : currencyText(summaryPnl, locale)}</strong></div>
@@ -688,14 +698,14 @@ export default function DesktopApp() {
           </div>
           <div className="table-foot"><span>{tr('table.pnlMethod')}</span><span>{tr('table.countFoot', { shown: sourceRows.length, total: isWatch ? stocks.length : currentAccountPositions.length })}</span></div>
         </section>
-        <StockDetail row={selectedRow} quote={selectedQuote} market={selectedMarket} klines={detailKlines} insight={detailInsight} strategySignals={detailStrategySignals} strategyBusy={detailStrategyBusy} loading={detailBusy} privacy={privacy} watchGroups={watchGroups} groupsReady={groupsReady} positionDetails={positionDetails} locale={locale} tr={tr} onEditGroups={beginMemberEdit} onOpenWeb={route => void desktopApi.openWeb(route)} />
+        <StockDetail row={selectedRow} quote={selectedQuote} market={selectedMarket} klines={detailKlines} insight={detailInsight} strategySignals={detailStrategySignals} strategyBusy={detailStrategyBusy} loading={detailBusy} privacy={privacy} watchGroups={watchGroups} groupsReady={groupsReady} positionDetails={positionDetails} locale={locale} tr={tr} onEditGroups={beginMemberEdit} onOpenMarket={() => selectedRow && openMarketStock({ symbol: selectedRow.stock.symbol, market: selectedRow.market, name: selectedRow.stock.name })} onOpenWeb={route => void desktopApi.openWeb(route)} />
       </> : page === 'messages' ? <NotificationCenter items={notifications} unreadCount={unreadCount} pendingCount={pendingCount} busy={notificationsBusy} hasMore={!!notificationCursor} tr={tr} onRefresh={() => void loadNotifications(false)} onMore={() => void loadNotifications(true)} onOpen={id => void openNotification(id)}/> : <PortfolioOverview diagnostics={portfolioDiagnostics} attribution={portfolioAttribution} benchmark={portfolioBenchmark} aiReview={portfolioAiReview} busy={portfolioBusy} aiBusy={aiReviewBusy} privacy={privacy} locale={locale} tr={tr} onAIReview={async () => {
         setAiReviewBusy(true)
         try { setPortfolioAiReview(await desktopApi.portfolioAiReview()) }
         catch (error) { setNotice(error instanceof Error ? error.message : tr('portfolio.aiReviewFailed')) }
         finally { setAiReviewBusy(false) }
       }} onOpenWeb={() => void desktopApi.openWeb('/portfolio')}/>}
-    </div>
+    </div></>}
 
     <footer className="app-footer"><span><span className="status-dot live"/>{tr('status.connected')}</span><span><Clock3 size={13}/>{autoRefresh ? tr('status.refreshing', { seconds: refreshInterval }) : tr('status.refreshPaused')} · {tr('status.marketDelay')}</span><button onClick={() => void updatePreferences({ autoRefresh: !autoRefresh })}>{autoRefresh ? tr('status.pause') : tr('status.resume')}</button></footer>
 
@@ -745,8 +755,8 @@ function GroupButton({ group, selected, onSelect }: { group: { id: string; name:
   return <button className={`group-button ${selected ? 'group-selected' : ''}`} onClick={() => onSelect(group.id)}><span className="group-glyph">{glyph}</span><span>{group.name}</span><small>{group.count}</small></button>
 }
 
-function StockDetail({ row, quote, market, klines, insight, strategySignals, strategyBusy, loading, privacy, watchGroups, groupsReady, positionDetails, locale, tr, onEditGroups, onOpenWeb }: {
-  row: DisplayRow | undefined; quote: Quote | undefined; market: Market | undefined; klines: KlineResponse | null; insight: Insight | null; strategySignals: StrategySignalSummary[]; strategyBusy: boolean; loading: boolean; privacy: boolean; watchGroups: WatchGroup[]; groupsReady: boolean; positionDetails: PositionRow[]; locale: string; tr: (key: string, options?: Record<string, unknown>) => string; onEditGroups: () => void; onOpenWeb: (route: '/portfolio' | '/alerts' | '/assistant' | '/opportunities' | '/history') => void
+function StockDetail({ row, quote, market, klines, insight, strategySignals, strategyBusy, loading, privacy, watchGroups, groupsReady, positionDetails, locale, tr, onEditGroups, onOpenMarket, onOpenWeb }: {
+  row: DisplayRow | undefined; quote: Quote | undefined; market: Market | undefined; klines: KlineResponse | null; insight: Insight | null; strategySignals: StrategySignalSummary[]; strategyBusy: boolean; loading: boolean; privacy: boolean; watchGroups: WatchGroup[]; groupsReady: boolean; positionDetails: PositionRow[]; locale: string; tr: (key: string, options?: Record<string, unknown>) => string; onEditGroups: () => void; onOpenMarket: () => void; onOpenWeb: (route: '/portfolio' | '/alerts' | '/assistant' | '/opportunities' | '/history') => void
 }) {
   if (!row) return <aside className="detail-pane detail-empty"><LineChart size={22}/><span>{tr('detail.selectStock')}</span></aside>
   const points = klines?.klines?.map(item => item.close).filter(value => Number.isFinite(value)) ?? []
@@ -783,7 +793,7 @@ function StockDetail({ row, quote, market, klines, insight, strategySignals, str
       <button className="report-link" onClick={() => onOpenWeb('/opportunities')}>{tr('detail.openStrategies')} <ExternalLink size={13}/></button>
     </section>
     {row.stock.agents && row.stock.agents.length > 0 && <section className="detail-section"><div className="section-title"><b>{tr('detail.boundAgents')}</b><span className="micro-tag">{row.stock.agents.length}</span></div><p className="detail-note">{row.stock.agents.map(agent => agent.agent_name).join(' · ')}</p><button className="report-link" onClick={() => onOpenWeb('/history')}>{tr('detail.openReports')} <ExternalLink size={13}/></button></section>}
-    <div className="detail-actions"><button className="detail-primary" onClick={() => onOpenWeb('/assistant')}>{tr('detail.askAssistant')}</button><button className="detail-secondary" onClick={() => onOpenWeb('/portfolio')}>{tr('detail.webPortfolio')} <ExternalLink size={13}/></button></div>
+    <div className="detail-actions"><button className="detail-primary" onClick={onOpenMarket}>{tr('detail.fullDetail')}</button><button className="detail-secondary" onClick={() => onOpenWeb('/assistant')}>{tr('detail.askAssistant')}</button><button className="detail-secondary" onClick={() => onOpenWeb('/portfolio')}>{tr('detail.webPortfolio')} <ExternalLink size={13}/></button></div>
   </aside>
 }
 

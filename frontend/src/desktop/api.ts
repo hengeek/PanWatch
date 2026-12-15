@@ -7,6 +7,15 @@ const bridge = () => {
   return window.panWatchDesktop
 }
 
+const withQuery = (path: string, params: Record<string, string | number | undefined>) => {
+  const query = new URLSearchParams()
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && String(value).trim()) query.set(key, String(value))
+  })
+  const suffix = query.toString()
+  return suffix ? `${path}?${suffix}` : path
+}
+
 export const desktopApi = {
   config: () => bridge().request('native:config') as Promise<DesktopConfig>,
   connect: (server: string, username: string, password: string, rememberSession: boolean) =>
@@ -21,12 +30,23 @@ export const desktopApi = {
   publishSnapshot: (value: Record<string, unknown>) => bridge().request('native:snapshot', value),
   selectStock: (key: string) => bridge().request('native:select-stock', { key }),
   stocks: () => bridge().request('/stocks') as Promise<Stock[]>,
+  addStock: (stock: { symbol: string; name: string; market: string }) => bridge().request('/stocks', stock, undefined, 'POST') as Promise<Stock>,
+  searchStocks: (query: string, market?: string, signal?: AbortSignal) =>
+    bridge().request(withQuery('/stocks/search', { q: query, market }), undefined, undefined, 'GET', { signal }) as Promise<StockSearchResult[]>,
   reorderStocks: (items: Array<{ id: number; sort_order: number }>) => bridge().request('/stocks/reorder', { items }, undefined, 'PUT') as Promise<{ updated: number }>,
+  marketIndices: (signal?: AbortSignal) =>
+    bridge().request('/market/indices', undefined, undefined, 'GET', { signal }) as Promise<MarketIndex[]>,
+  discoveryStocks: (params: { market?: string; mode?: 'turnover' | 'gainers'; limit?: number }, signal?: AbortSignal) =>
+    bridge().request(withQuery('/discovery/stocks', params), undefined, undefined, 'GET', { signal }) as Promise<HotStock[]>,
+  discoveryBoards: (params: { market?: string; mode?: 'gainers' | 'turnover' | 'hot'; limit?: number }, signal?: AbortSignal) =>
+    bridge().request(withQuery('/discovery/boards', params), undefined, undefined, 'GET', { signal }) as Promise<HotBoard[]>,
+  boardStocks: (code: string, params: { market?: string; mode?: 'gainers' | 'turnover' | 'hot'; limit?: number }, signal?: AbortSignal) =>
+    bridge().request(withQuery(`/discovery/boards/${encodeURIComponent(code)}/stocks`, params), undefined, undefined, 'GET', { signal }) as Promise<HotStock[]>,
   portfolio: () => bridge().request('/portfolio/summary?include_quotes=true&refresh_exchange_rates=true') as Promise<Portfolio>,
   quotes: (items: Array<{ symbol: string; market: string }>) =>
     bridge().request('/quotes/batch', { items }, undefined, 'POST') as Promise<Quote[]>,
   markets: () => bridge().request('/stocks/markets/status') as Promise<Market[]>,
-  klines: (symbol: string, market: string, days = 20, signal?: AbortSignal) => bridge().request('/klines/' + encodeURIComponent(symbol) + `?market=${encodeURIComponent(market)}&days=${days}&interval=1d`, undefined, undefined, 'GET', { signal }) as Promise<KlineResponse>,
+  klines: (symbol: string, market: string, days = 20, interval: '1d' | '1w' | '1m' = '1d', signal?: AbortSignal) => bridge().request(withQuery('/klines/' + encodeURIComponent(symbol), { market, days, interval }), undefined, undefined, 'GET', { signal }) as Promise<KlineResponse>,
   openWeb: (route: '/' | '/portfolio' | '/alerts' | '/assistant' | '/opportunities' | '/history') => bridge().request(`open-web:${route}`),
   notificationSummary: () => bridge().request('/notifications/summary') as Promise<NotificationSummary>,
   notifications: (cursor?: string) => bridge().request('/notifications?view=all&limit=100' + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '')) as Promise<NotificationPage>,
@@ -71,8 +91,34 @@ export interface DesktopConfig {
   hideNotificationAmounts: boolean
 }
 export interface Stock { id: number; symbol: string; name: string; market: string; asset_type?: string; sort_order?: number; agents?: Array<{ agent_name: string; schedule?: string }> }
-export interface Quote { symbol: string; market: string; current_price: number | null; prev_close?: number | null; change_pct: number | null; daily_move_status?: string; quote_date?: string | null }
+export interface StockRef { symbol: string; market: string; name: string }
+export interface StockSearchResult extends StockRef { asset_type?: string }
+export interface Quote {
+  symbol: string
+  market: string
+  name?: string | null
+  current_price: number | null
+  prev_close?: number | null
+  change_pct: number | null
+  change_amount?: number | null
+  open_price?: number | null
+  high_price?: number | null
+  low_price?: number | null
+  volume?: number | null
+  turnover?: number | null
+  turnover_rate?: number | null
+  volume_ratio?: number | null
+  pe_ratio?: number | null
+  total_market_value?: number | null
+  circulating_market_value?: number | null
+  source?: string | null
+  daily_move_status?: string
+  quote_date?: string | null
+}
 export interface Market { code: string; name: string; status: string; status_text: string; local_date?: string; local_time?: string }
+export interface MarketIndex { symbol: string; name: string; market: string; current_price: number | null; change_pct: number | null; change_amount: number | null; prev_close: number | null; spark: number[] }
+export interface HotStock { symbol: string; market: string; name: string; price: number | null; change_pct: number | null; turnover: number | null; volume?: number | null; turnover_rate?: number | null }
+export interface HotBoard { code: string; name: string; change_pct: number | null; change_amount?: number | null; turnover: number | null }
 export interface Position {
   id: number; stock_id: number; symbol: string; name: string; market: string; cost_price: number; quantity: number;
   current_price: number | null; market_value_cny: number | null; pnl: number | null; daily_pnl: number | null;
@@ -83,7 +129,8 @@ export interface Account {
   total_assets: number; positions: Position[]
 }
 export interface Portfolio { accounts: Account[]; total: { total_market_value: number; total_pnl: number; total_daily_pnl: number; total_assets: number }; exchange_rates?: { HKD_CNY?: number | null; USD_CNY?: number | null } }
-export interface KlineResponse { klines: Array<{ date: string; close: number; open?: number; high?: number; low?: number; volume?: number }> }
+export interface KlineBar { date: string; close: number; open: number; high: number; low: number; volume: number }
+export interface KlineResponse { klines: KlineBar[] }
 export interface NotificationSummary { unread_count: number; pending_action_count: number; observed_id: number }
 export interface NotificationItem { id: number; source: string; event_type: string; severity: string; title: string; template_key: string; template_params: Record<string, string | number | null>; occurred_at: string; read_at: string | null; archived_at: string | null; toast_eligible: boolean; action_required: boolean; available: boolean; actions: Array<Record<string, unknown>> }
 export interface NotificationPage { items: NotificationItem[]; next_cursor: string | null; observed_id: number }

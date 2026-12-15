@@ -1,10 +1,10 @@
 # FEAT-002 macOS 行情中心与个股详情
 
-状态：draft  
-负责人：待确认  
-更新时间：2026-11-12  
-来源：用户提供的「爱盯盘」HTML 原型（仅参考信息架构，未复制 logo、图标皮肤、开户导流或营销素材）  
-设计稿：[行情中心](../prototypes/macos-market-center-v1.png) · [个股详情](../prototypes/macos-stock-detail-v1.png)  
+状态：validating（P0 已实现，待实机验收）
+负责人：待确认
+更新时间：2026-11-12
+来源：用户提供的「爱盯盘」HTML 原型（仅参考信息架构，未复制 logo、图标皮肤、开户导流或营销素材）
+设计稿：[行情中心](../prototypes/macos-market-center-v1.png) · [个股详情](../prototypes/macos-stock-detail-v1.png)
 实施方案：[FEAT-002 实施计划](../impls/FEAT-002-market-center-and-stock-detail.plan.md)
 
 ## 用户与问题
@@ -156,10 +156,22 @@
 | 行情中心设计稿 | PASS | pen.dev 画布，导出 [PNG](../prototypes/macos-market-center-v1.png)（3532×2344，2x） |
 | 个股详情设计稿 | PASS | pen.dev 画布，导出 [PNG](../prototypes/macos-stock-detail-v1.png)（3532×2344，2x） |
 | 页面结构/裁剪检查 | PASS | 画布节点边界检查与导出图人工复核；分时标签、空态、数据状态可见 |
-| 真实数据联调 | 未执行 | 尚未实现 API 与页面 |
-| 1180×780 实机验收 | 未执行 | 需实现后按 smoke 清单验证 |
+| 真实数据联调 | 未执行 | 前端测试使用 mock；未调用真实外部行情 |
+| 1180×780 布局 smoke | PASS（mock） | headless Chrome + 本地夹具；总览、热榜、个股详情无横向滚动；截图未提交 |
+| 1180×780 实机验收 | 未执行 | 需在 macOS 客户端内按 smoke 清单验证真实数据与交互 |
 | 付费/外部数据调用 | 未执行 | 未调用真实外部行情或付费 API |
+
+## P0 实现记录
+
+2026-11-12 完成 P0 桌面端落地，按推荐决策实现：
+
+- 顶部导航新增「行情」，行情中心包含总览、指数、热榜、行业概念、我的；涨跌分布、涨跌停、龙虎榜、资金流向、T+0 ETF 显示「待接入」及数据要求。
+- 个股详情包含自选侧栏、真实报价字段、日/周/月 K 线、MA5/10/20、成交量、MACD、概览指标、持仓、右栏指标与 AI 摘要；分时禁用，盘口/资金/龙虎榜/热度/涨跌停/F10/笔记显示「待接入」。
+- 复用现有 `/api/market/indices`、`/api/discovery/*`、`/api/quotes/*`、`/api/klines/*`；`Quote` 响应补充换手率、量比、PE、市值与行情源。
+- 未新增供应商、聚合 API、数据库表或迁移；D3/D5/D6/D7 所需数据源仍未接入。
+
+验证证据见 [实施计划状态记录](../impls/FEAT-002-market-center-and-stock-detail.plan.md#9-状态记录)：构建、静态检查、后端/前端/Swift 单元测试通过；真实行情联调与 1180×780 实机验收未执行。
 
 ## 接受与交付记录
 
-待用户确认 D1–D10 后更新状态与实施方案；尚未进入实现、评审或发布。
+P0 已实现并进入验证阶段；D3–D7 的数据源与商业决策仍未确认，未进入发布或部署。

@@ -1,9 +1,9 @@
 # FEAT-002 行情中心与个股详情实施计划
 
-状态：proposed  
-更新时间：2026-11-12  
-需求：[FEAT-002 行情中心与个股详情](../features/FEAT-002-market-center-and-stock-detail.md)  
-设计稿：[行情中心](../prototypes/macos-market-center-v1.png) · [个股详情](../prototypes/macos-stock-detail-v1.png)  
+状态：validating（P0 已实现，待实机验收）
+更新时间：2026-11-12
+需求：[FEAT-002 行情中心与个股详情](../features/FEAT-002-market-center-and-stock-detail.md)
+设计稿：[行情中心](../prototypes/macos-market-center-v1.png) · [个股详情](../prototypes/macos-stock-detail-v1.png)
 负责人：待确认
 
 ## 1. 实施原则
@@ -162,7 +162,7 @@ GET /api/market/dragon-tiger?date=2026-11-11&market=CN
 | `frontend/src/desktop/pages/StockDetail.tsx` | 头部、自选侧栏、图表、标签内容、右栏卡片、返回 |
 | `frontend/src/desktop/components/` | `KLineChart`、`Sparkline`、`DataStatus`、`RankingTable`、`MetricGrid` 等复用组件 |
 | `frontend/src/desktop/api.ts` | 新 API 方法与扩展类型；统一错误/超时/取消 |
-| `frontend/src/desktop/desktop.css` | 沿用现有绿色 token、间距、字号；新增行情页样式 |
+| `frontend/src/desktop/market.css` | 沿用现有绿色 token、间距、字号；承载行情中心与个股详情样式，由 `main.tsx` 引入 |
 | `frontend/src/i18n/locales/{zh-CN,en-US}/` | 同步所有用户可见文案 |
 
 交互与状态：
@@ -220,8 +220,16 @@ make verify
 
 | 项目 | 状态 | 说明 |
 |---|---|---|
-| 需求与设计 | draft / proposed | 本文与 FEAT-002 已落库，待确认决策 |
-| 后端实现 | 未开始 | 无代码改动 |
-| 前端实现 | 未开始 | 无代码改动 |
-| 测试 | 未执行 | 无新增测试 |
-| 真实数据联调 | 未执行 | 未调用外部行情 |
+| 需求与设计 | PASS | 本文与 FEAT-002 已落库，P0 按建议方案实现 |
+| 后端实现 | PASS（有限范围） | `Quote` 响应补充 `turnover_rate`、`volume_ratio`、`pe_ratio`、市值与 `source`；未新增聚合 API、供应商或数据库迁移 |
+| 桌面路由策略 | PASS | 放行 `/market/indices`、`/discovery/*`、`/stocks/search`、`/quotes/{symbol}`、`/klines/{symbol}`，并限制查询参数 |
+| 前端实现 | PASS（P0） | 新增行情中心、个股详情、K 线组件、格式与指标工具、`market.css`；分时与缺失模块显示「待接入」 |
+| 前端构建 | PASS | `pnpm --dir frontend run build:desktop`（tsc + vite build） |
+| 静态检查 | PASS | `make check`；`check:i18n`、`check:ui`、`check:market-colors`、`check:timezones` |
+| 后端测试 | PASS | `.venv/bin/python -m pytest tests/test_market_quote_display.py -q`，16 passed；`make verify` 后端 1412 passed / 3 skipped |
+| 前端测试 | PASS | `pnpm exec vitest run tests/desktop`，4 files / 14 tests passed；`make verify` 全量 76 files / 353 tests passed |
+| Swift 路由测试 | PASS | `swiftc ... && /tmp/desktop-route-policy-tests` |
+| 真实数据联调 | 未执行 | 测试均使用夹具或 mock；未调用真实外部行情 |
+| 布局 smoke | PASS（mock） | headless Chrome 加载构建产物，注入本地夹具；1220×820 与 1180×780 下总览、热榜、个股详情无横向滚动，指数名、K 线、右栏完整；证据截图仅存 `/tmp`，未提交 |
+| 1180×780 实机验收 | 未执行 | 需在 macOS 客户端内按 smoke 清单验证真实数据与交互 |
+| 付费/外部数据调用 | 未执行 | 分时、龙虎榜、资金流、宽度、涨跌停、ETF 分类仍未接入 |

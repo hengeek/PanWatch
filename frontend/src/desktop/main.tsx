@@ -8,6 +8,7 @@ import { applyMarketColorScheme, readMarketColorPreference } from '../lib/market
 import DesktopApp from './DesktopApp'
 import '../index.css'
 import './desktop.css'
+import './market.css'
 
 function DesktopProviders({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation('common')

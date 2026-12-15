@@ -45,9 +45,11 @@ def _quote_to_response(symbol: str, market: MarketCode, quote: dict | None) -> d
             "volume": None,
             "turnover": None,
             "turnover_rate": None,
+            "volume_ratio": None,
             "pe_ratio": None,
             "total_market_value": None,
             "circulating_market_value": None,
+            "source": None,
             **daily_quote_fields(market.value, quote),
         }
 
@@ -65,9 +67,11 @@ def _quote_to_response(symbol: str, market: MarketCode, quote: dict | None) -> d
         "volume": quote.get("volume"),
         "turnover": quote.get("turnover"),
         "turnover_rate": quote.get("turnover_rate"),
+        "volume_ratio": quote.get("volume_ratio"),
         "pe_ratio": quote.get("pe_ratio"),
         "total_market_value": quote.get("total_market_value"),
         "circulating_market_value": quote.get("circulating_market_value"),
+        "source": quote.get("source"),
         **daily_quote_fields(market.value, quote),
     }
 
