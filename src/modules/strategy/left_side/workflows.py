@@ -1621,6 +1621,8 @@ def backtest_readiness(db, snapshot_ids: list[str]) -> dict[str, Any]:
         issues.append("回测只接受完整成功的快照")
     if any(row.coverage_status != "verified" for row in ordered):
         issues.append("历史股票池覆盖未经过权威验证，拒绝输出可能有幸存者偏差的回测收益")
+    if any("akshare_active_catalog" in str(row.listing_filter_source or "") for row in ordered):
+        issues.append("部分快照使用当前 A 股目录补上市状态；该目录没有历史成分，不能用于点时回测")
     dates = [row.signal_date for row in ordered]
     if any(not d for d in dates) or dates != sorted(dates) or len(set(dates)) != len(dates):
         issues.append("快照日期缺失、重复或未按时间顺序排列")

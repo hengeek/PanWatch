@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
-from datetime import date
+from concurrent.futures import Future
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.pool import StaticPool
 
 from src.modules.strategy.left_side import financial_data
+from src.modules.strategy.left_side.workflows import backtest_readiness
 from src.modules.strategy.left_side.rankings import (
     _filter_new_listings,
     _resolve_universe_st,
 )
-from src.platform.persistence.migrations import _m153_left_side_universe_filters
+from src.platform.persistence.migrations import (
+    _m153_left_side_universe_filters,
+    _m156_left_side_delisted_filter_count,
+    _m157_left_side_active_catalog_filter_count,
+)
+from src.platform.marketdata import stock_list
 
 
 class _Provider:
@@ -73,9 +81,11 @@ def test_empty_authoritative_list_falls_back_to_names():
 def test_new_listings_are_excluded_and_missing_dates_are_kept():
     provider = _Provider(
         listings=[
-            SimpleNamespace(symbol="600519", ipo_date="2001-08-27"),
-            SimpleNamespace(symbol="301999", ipo_date="2026-01-01"),
-            SimpleNamespace(symbol="688999", ipo_date="2025-11-13"),
+            SimpleNamespace(symbol="600519", ipo_date="2001-08-27", status="listed"),
+            SimpleNamespace(symbol="301999", ipo_date="2026-01-01", status="listed"),
+            SimpleNamespace(symbol="688999", ipo_date="2025-11-13", status="listed"),
+            SimpleNamespace(symbol="600002", ipo_date="1993-01-01", out_date="2006-04-21", status="delisted"),
+            SimpleNamespace(symbol="601028", ipo_date="2011-11-07", out_date="2025-05-27", status="listed"),
         ]
     )
     eligible = [
@@ -83,15 +93,19 @@ def test_new_listings_are_excluded_and_missing_dates_are_kept():
         _item("301999", "新股"),
         _item("688999", "一年内"),
         _item("000001", "平安银行"),
+        _item("600002", "齐鲁石化"),
+        _item("601028", "玉龙股份"),
     ]
 
-    kept, excluded, source = _filter_new_listings(
+    kept, excluded_new, excluded_delisted, excluded_inactive, source = _filter_new_listings(
         provider, eligible, "2026-11-12", 365
     )
 
     assert [item["symbol"] for item in kept] == ["600519", "000001"]
-    assert excluded == 2
-    assert source == "baostock"
+    assert excluded_new == 2
+    assert excluded_delisted == 2
+    assert excluded_inactive == 0
+    assert source == "baostock_partial"
 
 
 def test_listing_source_failure_keeps_all_symbols():
@@ -100,13 +114,155 @@ def test_listing_source_failure_keeps_all_symbols():
             raise RuntimeError("baostock down")
 
     eligible = [_item("301999", "新股")]
-    kept, excluded, source = _filter_new_listings(
+    kept, excluded_new, excluded_delisted, excluded_inactive, source = _filter_new_listings(
         Broken(), eligible, "2026-11-12", 365
     )
 
     assert kept == eligible
-    assert excluded == 0
+    assert excluded_new == 0
+    assert excluded_delisted == 0
+    assert excluded_inactive == 0
     assert source == "unavailable"
+
+
+def test_current_catalog_fallback_excludes_missing_sh_sz_but_keeps_bj(monkeypatch):
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+    eligible = [
+        _item("600519", "茅台"),
+        _item("000001", "平安银行"),
+        _item("600002", "目录中不存在的沪市代码"),
+        _item("000002", "目录中不存在的深市代码"),
+        _item("920001", "北交所未知代码"),
+    ]
+    monkeypatch.setattr(
+        "src.modules.strategy.left_side.rankings.get_current_active_a_share_symbols",
+        lambda: frozenset({"600519", "000001"}),
+    )
+
+    kept, excluded_new, excluded_delisted, excluded_inactive, source = _filter_new_listings(
+        _Provider(), eligible, today, 365
+    )
+
+    assert [item["symbol"] for item in kept] == ["600519", "000001", "920001"]
+    assert excluded_new == 0
+    assert excluded_delisted == 0
+    assert excluded_inactive == 2
+    assert source == "akshare_active_catalog"
+
+
+def test_current_catalog_fallback_is_not_used_for_historical_universe(monkeypatch):
+    monkeypatch.setattr(
+        "src.modules.strategy.left_side.rankings.get_current_active_a_share_symbols",
+        lambda: (_ for _ in ()).throw(AssertionError("historical catalog lookup is unsafe")),
+    )
+    eligible = [_item("600002", "历史样本")]
+
+    kept, excluded_new, excluded_delisted, excluded_inactive, source = _filter_new_listings(
+        _Provider(), eligible, "2020-01-02", 365
+    )
+
+    assert kept == eligible
+    assert (excluded_new, excluded_delisted, excluded_inactive) == (0, 0, 0)
+    assert source == "historical_unknown"
+
+
+def test_active_catalog_helper_validates_and_caches_results(monkeypatch):
+    monkeypatch.setattr(stock_list, "_ACTIVE_CN_CATALOG_CACHE", None)
+    monkeypatch.setattr(stock_list, "_MIN_ACTIVE_CN_CATALOG_SIZE", 3)
+    calls = []
+    rows = [
+        {"symbol": symbol, "name": "股票", "market": "CN"}
+        for symbol in ("600519", "000001", "920001")
+    ]
+
+    def fallback():
+        calls.append(1)
+        future = Future()
+        future.set_result(rows)
+        return future
+
+    monkeypatch.setattr(stock_list, "_akshare_fallback", fallback)
+    assert stock_list.get_current_active_a_share_symbols() == frozenset(
+        {"600519", "000001", "920001"}
+    )
+    assert stock_list.get_current_active_a_share_symbols() == frozenset(
+        {"600519", "000001", "920001"}
+    )
+    assert len(calls) == 1
+
+
+def test_active_catalog_helper_rejects_incomplete_results(monkeypatch):
+    monkeypatch.setattr(stock_list, "_ACTIVE_CN_CATALOG_CACHE", None)
+    monkeypatch.setattr(stock_list, "_MIN_ACTIVE_CN_CATALOG_SIZE", 3)
+    future = Future()
+    future.set_result([{"symbol": "600519", "name": "股票", "market": "CN"}])
+    monkeypatch.setattr(stock_list, "_akshare_fallback", lambda: future)
+
+    assert stock_list.get_current_active_a_share_symbols() is None
+
+
+def test_delisted_count_migration_is_repeatable():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text("CREATE TABLE left_side_ranking_snapshots (id VARCHAR PRIMARY KEY)")
+            )
+            _m156_left_side_delisted_filter_count(conn)
+            _m156_left_side_delisted_filter_count(conn)
+            _m157_left_side_active_catalog_filter_count(conn)
+            _m157_left_side_active_catalog_filter_count(conn)
+        columns = {
+            column["name"]
+            for column in inspect(engine).get_columns("left_side_ranking_snapshots")
+        }
+        assert "excluded_delisted_count" in columns
+        assert "excluded_inactive_catalog_count" in columns
+    finally:
+        engine.dispose()
+
+
+def test_current_catalog_fallback_snapshots_are_rejected_for_historical_backtest(monkeypatch):
+    monkeypatch.setattr("src.platform.scheduling.trading_calendar.calendar_known", lambda *_: True)
+    monkeypatch.setattr("src.platform.scheduling.trading_calendar.is_trading_day", lambda *_: False)
+    start = date(2025, 1, 1)
+    snapshots = [
+        SimpleNamespace(
+            id=f"snapshot-{i}",
+            status="succeeded",
+            coverage_status="verified",
+            listing_filter_source=("akshare_active_catalog" if i == 0 else "baostock"),
+            signal_date=(start + timedelta(days=i)).isoformat(),
+            coverage_as_of=(start + timedelta(days=i)).isoformat(),
+            coverage_checked_by="operator",
+            coverage_source="official",
+            coverage_evidence_url="https://example.test/evidence",
+            coverage_evidence="checked",
+            coverage_expected_total=5000,
+            universe_total=5000,
+        )
+        for i in range(30)
+    ]
+
+    class Query:
+        def filter(self, *_):
+            return self
+
+        def all(self):
+            return snapshots
+
+    class DB:
+        def query(self, *_):
+            return Query()
+
+    result = backtest_readiness(DB(), [row.id for row in snapshots])
+
+    assert not result["ready"]
+    assert any("当前 A 股目录补上市状态" in issue for issue in result["issues"])
 
 
 def test_sw_industry_map_uses_latest_start_before_signal_date(monkeypatch):

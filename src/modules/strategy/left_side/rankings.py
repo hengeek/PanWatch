@@ -19,11 +19,16 @@ from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 
-from src.platform.marketdata.collectors.kline_collector import KlineCollector
+from src.platform.marketdata.collectors.kline_collector import KlineCollector, kline_source
 from src.platform.marketdata.instruments import infer_asset_type
 from src.platform.marketdata.marketdata_client import get_market_data
 from src.platform.marketdata.models import MarketCode
-from src.platform.marketdata.stock_list import get_stock_list, get_stock_list_metadata
+from src.platform.marketdata.stock_list import (
+    get_current_active_a_share_symbols,
+    get_stock_list,
+    get_stock_list_metadata,
+)
+from src.platform.marketdata.cn_symbol import get_cn_exchange
 from src.platform.persistence.database import SessionLocal
 from src.platform.persistence.models import LeftSideCandidateReview, LeftSideRankingItem, LeftSideRankingSnapshot
 from src.platform.scheduling import trading_calendar
@@ -31,26 +36,30 @@ from src.platform.scheduling import trading_calendar
 logger = logging.getLogger(__name__)
 
 PARAMETERS = {
-    "version": "left-side-observation-v3",
+    "version": "left-side-observation-v4",
     "market": "CN",
     "pe_field": "pe_ttm",
     "pe_source_allowlist": ["tencent"],
     "pe_source_field_map": "Tencent qt.gtimg fundamentals index 39; verify against live quote before production use",
     "pe_min_exclusive": 0,
     "pe_max_exclusive": 30,
-    # PE 历史分位:只使用信号日前的数据;样本不足或数据过旧时不推断低估值。
-    "pe_percentile_window_years": 5,
+    # PE 历史分位只比较最近一年估值环境;正 PE 有效样本不足时不推断低估值。
+    "pe_percentile_window_years": 1,
     "pe_percentile_max": 30.0,
-    "pe_percentile_min_samples": 250,
+    "pe_percentile_min_samples": 180,
     "pe_percentile_max_age_days": 30,
+    "valuation_batch_size": 16,
+    "valuation_workers": 4,
     "consensus_min_analysts": 3,
     "forward_pe_warning": 40.0,
+    "consensus_workers": 4,
     # 上市不足一年(按自然日)的标的暂不进入观察榜;缺失上市日期时保留并标记未知。
     "min_listing_days": 365,
     "low_weights": {"pe": 0.20, "low_60": 0.40, "low_250": 0.40},
     "history_windows": [60, 250, 1000],
     "drawdown_windows": [10, 30, 90],
     "history_workers": 4,
+    "risk_workers": 4,
     "fundamentals_batch_size": 100,
     "universe_freshness": "cache age is recorded; catalog completeness remains unverified",
     "risk_status": "pending_authoritative_verification",
@@ -80,6 +89,96 @@ _SNAPSHOT_LEASE_MINUTES = 20
 
 def _now_utc_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+class _BaoStockAccessBlocked(RuntimeError):
+    """BaoStock denied this IP; continuing a full scan would only repeat failures."""
+
+
+def _query_pe_percentile(
+    provider,
+    symbol: str,
+    start_date: str,
+    signal_date: str,
+    window_years: int,
+    min_samples: int,
+    max_age_days: int,
+) -> dict[str, Any]:
+    """Fetch and reduce one symbol's PE history, preserving provider failure details."""
+    response = provider.valuation_history_response(
+        symbol,
+        market="CN",
+        start_date=start_date,
+        end_date=signal_date,
+    )
+    error = str(response.error or "")
+    attempted = set(getattr(response, "attempted_vendors", []) or [])
+    if ("10001011" in error or "黑名单用户" in error) and "eastmoney" not in attempted:
+        raise _BaoStockAccessBlocked(f"BaoStock 已限制当前 IP：{error}")
+    if not response.ok and error and error != "empty":
+        raise RuntimeError(f"估值历史数据源失败：{error}")
+    return calculate_pe_percentile(
+        response.data or [],
+        signal_date,
+        window_years=window_years,
+        min_samples=min_samples,
+        max_age_days=max_age_days,
+    )
+
+
+def _query_pe_percentile_batch(
+    provider,
+    symbols: list[str],
+    start_date: str,
+    signal_date: str,
+    window_years: int,
+    min_samples: int,
+    max_age_days: int,
+) -> dict[str, dict[str, Any]]:
+    """Query a small symbol group so providers with multi-code endpoints can batch."""
+    if not hasattr(provider, "valuation_histories_response"):
+        return {
+            symbol: _query_pe_percentile(
+                provider, symbol, start_date, signal_date,
+                window_years, min_samples, max_age_days,
+            )
+            for symbol in symbols
+        }
+
+    response = provider.valuation_histories_response(
+        symbols,
+        market="CN",
+        start_date=start_date,
+        end_date=signal_date,
+    )
+    error = str(response.error or "")
+    attempted = set(getattr(response, "attempted_vendors", []) or [])
+    if (
+        not response.ok
+        and ("10001011" in error or "黑名单用户" in error)
+        and "eastmoney" not in attempted
+    ):
+        raise _BaoStockAccessBlocked(f"BaoStock 已限制当前 IP：{error}")
+    if not response.ok and error and error != "empty":
+        raise RuntimeError(f"估值历史数据源失败：{error}")
+
+    points_by_symbol: dict[str, list[Any]] = {symbol: [] for symbol in symbols}
+    for point in response.data or []:
+        symbol = str(getattr(point, "symbol", "") or "")
+        if symbol in points_by_symbol:
+            points_by_symbol[symbol].append(point)
+    if len(symbols) == 1 and not points_by_symbol[symbols[0]]:
+        points_by_symbol[symbols[0]] = list(response.data or [])
+    return {
+        symbol: calculate_pe_percentile(
+            points_by_symbol[symbol],
+            signal_date,
+            window_years=window_years,
+            min_samples=min_samples,
+            max_age_days=max_age_days,
+        )
+        for symbol in symbols
+    }
 
 
 def _is_name_excluded(name: str) -> bool:
@@ -121,37 +220,81 @@ def _filter_new_listings(
     eligible: list[dict[str, Any]],
     signal_date: str,
     min_listing_days: int,
-) -> tuple[list[dict[str, Any]], int, str]:
-    """Drop symbols listed for fewer than N days. Missing listing data is retained."""
+) -> tuple[list[dict[str, Any]], int, int, int, str]:
+    """Filter known listings and use a live catalog only for recent missing rows.
+
+    Current catalog membership has no historical dates, so it must not be used to
+    reconstruct old universes. It is limited to the latest live scan window and
+    recorded separately from authoritative delisting data.
+    """
     if not eligible:
-        return [], 0, "not_requested"
+        return [], 0, 0, 0, "not_requested"
+    try:
+        signal_day = date.fromisoformat(signal_date)
+    except ValueError:
+        return eligible, 0, 0, 0, "unavailable"
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    live_scan_window = timedelta(days=3)
+    can_use_current_catalog = date.min <= signal_day <= today and today - signal_day <= live_scan_window
     symbols = [str(item.get("symbol") or "") for item in eligible if item.get("symbol")]
+    listing_error = False
     try:
         rows = provider.listing_info(symbols, market="CN")
     except Exception as exc:
         logger.warning("左侧股票池上市信息获取失败,保留全部标的: %s", exc)
-        return eligible, 0, "unavailable"
+        rows = []
+        listing_error = True
     by_symbol = {
         str(getattr(row, "symbol", "") or ""): row for row in rows if getattr(row, "symbol", None)
     }
-    try:
-        signal_day = date.fromisoformat(signal_date)
-    except ValueError:
-        return eligible, 0, "unavailable"
+    missing = [item for item in eligible if str(item.get("symbol") or "") not in by_symbol]
+    active_symbols = get_current_active_a_share_symbols() if missing and can_use_current_catalog else None
     kept: list[dict[str, Any]] = []
-    excluded = 0
+    excluded_new = 0
+    excluded_delisted = 0
+    excluded_inactive_catalog = 0
     for item in eligible:
-        info = by_symbol.get(str(item.get("symbol") or ""))
+        symbol = str(item.get("symbol") or "")
+        info = by_symbol.get(symbol)
+        status = str(getattr(info, "status", "") or "").strip().lower() if info else ""
+        out_date = str(getattr(info, "out_date", "") or "") if info else ""
+        try:
+            out_day = date.fromisoformat(out_date[:10]) if out_date else None
+        except ValueError:
+            out_day = None
+        if status == "delisted" or (out_day is not None and out_day <= signal_day):
+            excluded_delisted += 1
+            continue
         ipo_date = str(getattr(info, "ipo_date", "") or "") if info else ""
         try:
             ipo_day = date.fromisoformat(ipo_date) if ipo_date else None
         except ValueError:
             ipo_day = None
         if ipo_day is not None and (signal_day - ipo_day).days < min_listing_days:
-            excluded += 1
+            excluded_new += 1
+            continue
+        if (
+            info is None
+            and active_symbols is not None
+            and get_cn_exchange(symbol) in {"SH", "SZ"}
+            and symbol not in active_symbols
+        ):
+            excluded_inactive_catalog += 1
             continue
         kept.append(item)
-    return kept, excluded, "baostock" if by_symbol else "partial"
+    if active_symbols is not None and missing:
+        source = "baostock+akshare_active_catalog" if by_symbol else "akshare_active_catalog"
+    elif by_symbol and len(by_symbol) == len(symbols):
+        source = "baostock"
+    elif by_symbol:
+        source = "baostock_partial"
+    elif listing_error:
+        source = "unavailable"
+    elif not can_use_current_catalog:
+        source = "historical_unknown"
+    else:
+        source = "unavailable" if listing_error or active_symbols is None else "partial"
+    return kept, excluded_new, excluded_delisted, excluded_inactive_catalog, source
 
 
 def financial_candidate_risks(data: dict[str, Any], *, explained: bool = False) -> list[str]:
@@ -268,8 +411,8 @@ def calculate_pe_percentile(
     points: list[Any],
     as_of: str,
     *,
-    window_years: int = 5,
-    min_samples: int = 250,
+    window_years: int = 1,
+    min_samples: int = 180,
     max_age_days: int = 30,
 ) -> dict[str, Any]:
     """计算信号日 PE(TTM) 在自身历史中的分位。
@@ -413,14 +556,139 @@ def calculate_forward_metrics(
     return result
 
 
+def _collect_consensus(
+    provider,
+    results: list[dict[str, Any]],
+    signal_date: str,
+    *,
+    snapshot_id: str,
+    cancel_event: threading.Event | None = None,
+) -> tuple[dict[str, dict[str, Any]], int]:
+    """并发读取机构一致预期并计算 Forward PE / PEG。
+
+    逐只串行时这一段是全扫描最慢的环节(每只一次 HTTP),因此用线程池并发;
+    单只失败只计入 errors,不影响其余标的。
+    """
+    consensus_by_symbol: dict[str, dict[str, Any]] = {}
+    consensus_checked = 0
+    consensus_errors = 0
+    min_analysts = int(PARAMETERS["consensus_min_analysts"])
+    with ThreadPoolExecutor(max_workers=int(PARAMETERS["consensus_workers"])) as pool:
+        futures = {
+            pool.submit(provider.consensus, str(item.get("symbol") or ""), market="CN"): item
+            for item in results
+        }
+        for future in as_completed(futures):
+            if cancel_event and cancel_event.is_set():
+                for pending in futures:
+                    pending.cancel()
+                raise InterruptedError("榜单计算已取消")
+            item = futures[future]
+            symbol = str(item.get("symbol") or "")
+            try:
+                forecasts = future.result()
+                consensus_by_symbol[symbol] = calculate_forward_metrics(
+                    float(item.get("signal_close") or 0),
+                    forecasts,
+                    signal_date,
+                    min_analysts=min_analysts,
+                )
+            except Exception as exc:
+                consensus_errors += 1
+                logger.warning("左侧榜一致预期失败 %s: %s", symbol, exc)
+            consensus_checked += 1
+            if consensus_checked % 50 == 0 or consensus_checked == len(results):
+                _update_snapshot(
+                    snapshot_id,
+                    consensus_checked=consensus_checked,
+                    consensus_errors=consensus_errors,
+                    phase="consensus",
+                    message=f"一致预期 {consensus_checked}/{len(results)}",
+                )
+    return consensus_by_symbol, consensus_errors
+
+
+def _collect_risk_verification(
+    results: list[dict[str, Any]],
+    signal_date: str,
+    *,
+    snapshot_id: str,
+    cancel_event: threading.Event | None = None,
+) -> tuple[dict[str, dict[str, Any]], int]:
+    """Run the independent BaoStock PE/security check for every published item.
+
+    This is the pipeline's automatic risk-verification stage (方案 A): each
+    candidate's `risk_status` is set from real evidence at snapshot time
+    instead of staying `pending` forever. Single-symbol failures degrade to
+    `unknown` and count as errors; they never abort the snapshot.
+    """
+    from src.modules.strategy.left_side.verification import summarize_risk_status, verify_candidate
+
+    risk_by_symbol: dict[str, dict[str, Any]] = {}
+    risk_errors = 0
+    checked = 0
+    workers = max(1, int(PARAMETERS["risk_workers"]))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {
+            pool.submit(
+                verify_candidate,
+                str(item.get("symbol") or ""),
+                signal_date,
+                float(item.get("pe_ttm") or 0),
+                str(item.get("pe_source") or ""),
+            ): item
+            for item in results
+        }
+        for future in as_completed(futures):
+            if cancel_event and cancel_event.is_set():
+                for pending in futures:
+                    pending.cancel()
+                raise InterruptedError("榜单计算已取消")
+            item = futures[future]
+            symbol = str(item.get("symbol") or "")
+            checked += 1
+            try:
+                outcome = future.result()
+                patch = outcome.get("patch") or {}
+                risk_by_symbol[symbol] = {
+                    "risk_status": summarize_risk_status(patch),
+                    "risk_checks": outcome.get("checks") or [],
+                    "risk_checked_at": outcome.get("checked_at") or "",
+                    "risk_source": outcome.get("source") or "",
+                }
+            except Exception as exc:
+                risk_errors += 1
+                logger.warning("左侧榜自动风险核验失败 %s: %s", symbol, exc)
+                risk_by_symbol[symbol] = {
+                    "risk_status": "unknown",
+                    "risk_checks": [{"key": "provider", "status": "unavailable", "message": str(exc)[:200]}],
+                    "risk_checked_at": "",
+                    "risk_source": "",
+                }
+            if checked % 25 == 0 or checked == len(results):
+                _update_snapshot(
+                    snapshot_id,
+                    risk_checked_count=checked,
+                    risk_errors=risk_errors,
+                    phase="risk",
+                    message=f"自动风险核验 {checked}/{len(results)}",
+                )
+    return risk_by_symbol, risk_errors
+
+
 def calculate_observation_metrics(
     bars: list[Any],
     pe_ttm: float,
     *,
     discard_signal_date: str = "",
     expected_signal_date: str = "",
+    history_windows: tuple[int, ...] = (60, 250, 1000),
+    drawdown_windows: tuple[int, ...] = (10, 30, 90),
+    pe_max_exclusive: float = 30.0,
+    low_weights: dict[str, float] | None = None,
 ) -> dict[str, Any] | None:
     """Calculate the documented 20/40/40 and drawdown metrics from valid bars."""
+    weights = low_weights if low_weights is not None else PARAMETERS["low_weights"]
     by_date: dict[str, Any] = {}
     for bar in bars or []:
         close = _numeric(getattr(bar, "close", None))
@@ -441,7 +709,7 @@ def calculate_observation_metrics(
         return None
     current = float(closes[-1])
     low_scores: dict[int, float | None] = {}
-    for window in (60, 250, 1000):
+    for window in history_windows:
         if len(closes) >= window + 1:
             previous = closes[-window - 1:-1]
             low_scores[window] = 100.0 * sum(float(value) > current for value in previous) / window
@@ -449,7 +717,7 @@ def calculate_observation_metrics(
             low_scores[window] = None
 
     drawdowns: dict[int, float | None] = {}
-    for window in (10, 30, 90):
+    for window in drawdown_windows:
         if len(closes) >= window:
             sample = [float(value) for value in closes[-window:]]
             peak = max(sample)
@@ -457,26 +725,39 @@ def calculate_observation_metrics(
         else:
             drawdowns[window] = None
 
-    value_score = 100.0 * (30.0 - pe_ttm) / 30.0
-    low_60, low_250 = low_scores[60], low_scores[250]
-    composite = 0.20 * value_score + 0.40 * low_60 + 0.40 * low_250 if low_60 is not None and low_250 is not None else None
-    return {
+    value_score = 100.0 * (pe_max_exclusive - pe_ttm) / pe_max_exclusive
+    # 综合分固定由"当前 PE + 60 日低位 + 250 日低位"构成,权重键与 history_windows
+    # 中的 60/250 两个窗口绑定;窗口被改掉时综合分自然为 None,不会悄悄换口径。
+    low_60, low_250 = low_scores.get(60), low_scores.get(250)
+    composite = (
+        weights["pe"] * value_score + weights["low_60"] * low_60 + weights["low_250"] * low_250
+        if low_60 is not None and low_250 is not None
+        else None
+    )
+    result: dict[str, Any] = {
         "signal_date": str(series[-1].date),
         "signal_close": current,
         "signal_open": _numeric(getattr(series[-1], "open", None)),
         "signal_high": _numeric(getattr(series[-1], "high", None)),
         "signal_low": _numeric(getattr(series[-1], "low", None)),
         "pe_ttm": pe_ttm,
-        "low_60": low_60,
-        "low_250": low_250,
-        "low_1000": low_scores[1000],
         "low_composite": composite,
-        "drawdown_10": drawdowns[10],
-        "drawdown_30": drawdowns[30],
-        "drawdown_90": drawdowns[90],
         "sample_start": str(series[0].date),
         "sample_end": str(series[-1].date),
     }
+    # 输出键随 PARAMETERS 的窗口走:改窗口必须同步改左榜列与迁移,否则写入会直接报错,
+    # 而不是静默沿用旧口径。
+    for window in history_windows:
+        result[f"low_{window}"] = low_scores.get(window)
+    for window in drawdown_windows:
+        result[f"drawdown_{window}"] = drawdowns.get(window)
+    return result
+
+
+def _get_left_side_klines(collector: KlineCollector, symbol: str, days: int):
+    """Tag daily-bar provider logs with the snapshot workflow that requested them."""
+    with kline_source("left_side_ranking"):
+        return collector.get_klines(symbol, days)
 
 
 def get_latest_snapshot(db) -> LeftSideRankingSnapshot | None:
@@ -583,7 +864,11 @@ def _collect_snapshot(snapshot_id: str, cancel_event: threading.Event | None = N
             fundamental = fundamentals_by_symbol.get(str(item.get("symbol") or ""))
             pe_ttm = _numeric(getattr(fundamental, "pe_ttm", None)) if fundamental else None
             pe_source = str(getattr(fundamental, "source", "") or "").lower() if fundamental else ""
-            if pe_ttm is not None and 0 < pe_ttm < 30 and pe_source in PARAMETERS["pe_source_allowlist"]:
+            if (
+                pe_ttm is not None
+                and float(PARAMETERS["pe_min_exclusive"]) < pe_ttm < float(PARAMETERS["pe_max_exclusive"])
+                and pe_source in PARAMETERS["pe_source_allowlist"]
+            ):
                 eligible.append({**item, "pe_ttm": pe_ttm, "pe_source": pe_source})
         _update_snapshot(
             snapshot_id,
@@ -610,7 +895,13 @@ def _collect_snapshot(snapshot_id: str, cancel_event: threading.Event | None = N
         if not expected_signal_date:
             raise RuntimeError("交易日历无法确认最近一个完整交易日，暂不发布观察榜")
         discard_today = today if expected_signal_date != today else ""
-        eligible, excluded_new_listing, listing_source = _filter_new_listings(
+        (
+            eligible,
+            excluded_new_listing,
+            excluded_delisted,
+            excluded_inactive_catalog,
+            listing_source,
+        ) = _filter_new_listings(
             provider,
             eligible,
             expected_signal_date,
@@ -619,6 +910,8 @@ def _collect_snapshot(snapshot_id: str, cancel_event: threading.Event | None = N
         _update_snapshot(
             snapshot_id,
             excluded_new_listing_count=excluded_new_listing,
+            excluded_delisted_count=excluded_delisted,
+            excluded_inactive_catalog_count=excluded_inactive_catalog,
             listing_filter_source=listing_source,
             pe_passed=len(eligible),
             phase="valuation",
@@ -632,37 +925,53 @@ def _collect_snapshot(snapshot_id: str, cancel_event: threading.Event | None = N
         valuation_by_symbol: dict[str, dict[str, Any]] = {}
         valuation_checked = 0
         valuation_errors = 0
-        for item in eligible:
-            if cancel_event and cancel_event.is_set():
-                raise InterruptedError("榜单计算已取消")
-            symbol = str(item.get("symbol") or "")
-            try:
-                points = provider.valuation_history(
-                    symbol,
-                    market="CN",
-                    start_date=valuation_start,
-                    end_date=expected_signal_date,
-                )
-                valuation_by_symbol[symbol] = calculate_pe_percentile(
-                    points,
+        valuation_batch_size = int(PARAMETERS["valuation_batch_size"])
+        valuation_batches = [
+            [str(item.get("symbol") or "") for item in eligible[offset:offset + valuation_batch_size]]
+            for offset in range(0, len(eligible), valuation_batch_size)
+        ]
+        with ThreadPoolExecutor(max_workers=int(PARAMETERS["valuation_workers"])) as pool:
+            futures = {
+                pool.submit(
+                    _query_pe_percentile_batch,
+                    provider,
+                    batch,
+                    valuation_start,
                     expected_signal_date,
-                    window_years=int(PARAMETERS["pe_percentile_window_years"]),
-                    min_samples=int(PARAMETERS["pe_percentile_min_samples"]),
-                    max_age_days=int(PARAMETERS["pe_percentile_max_age_days"]),
-                )
-            except Exception as exc:
-                valuation_errors += 1
-                logger.warning("左侧榜估值历史失败 %s: %s", symbol, exc)
-                valuation_by_symbol[symbol] = calculate_pe_percentile([], expected_signal_date)
-            valuation_checked += 1
-            if valuation_checked % 50 == 0 or valuation_checked == len(eligible):
-                _update_snapshot(
-                    snapshot_id,
-                    valuation_checked=valuation_checked,
-                    valuation_errors=valuation_errors,
-                    phase="valuation",
-                    message=f"估值历史 {valuation_checked}/{len(eligible)}",
-                )
+                    int(PARAMETERS["pe_percentile_window_years"]),
+                    int(PARAMETERS["pe_percentile_min_samples"]),
+                    int(PARAMETERS["pe_percentile_max_age_days"]),
+                ): batch
+                for batch in valuation_batches
+            }
+            for future in as_completed(futures):
+                if cancel_event and cancel_event.is_set():
+                    for pending in futures:
+                        pending.cancel()
+                    raise InterruptedError("榜单计算已取消")
+                batch = futures[future]
+                try:
+                    valuation_by_symbol.update(future.result())
+                except _BaoStockAccessBlocked:
+                    for pending in futures:
+                        pending.cancel()
+                    raise
+                except Exception as exc:
+                    valuation_errors += len(batch)
+                    logger.warning("左侧榜估值历史批次失败 (%s): %s", ",".join(batch), exc)
+                    valuation_by_symbol.update({
+                        symbol: calculate_pe_percentile([], expected_signal_date)
+                        for symbol in batch
+                    })
+                valuation_checked += len(batch)
+                if valuation_checked % 50 < len(batch) or valuation_checked == len(eligible):
+                    _update_snapshot(
+                        snapshot_id,
+                        valuation_checked=valuation_checked,
+                        valuation_errors=valuation_errors,
+                        phase="valuation",
+                        message=f"估值历史 {valuation_checked}/{len(eligible)}",
+                    )
 
         valuation_eligible: list[dict[str, Any]] = []
         pe_percentile_passed = 0
@@ -699,7 +1008,7 @@ def _collect_snapshot(snapshot_id: str, cancel_event: threading.Event | None = N
         history_errors = 0
         with ThreadPoolExecutor(max_workers=int(PARAMETERS["history_workers"])) as pool:
             futures = {
-                pool.submit(collector.get_klines, str(item["symbol"]), 1001): item
+                pool.submit(_get_left_side_klines, collector, str(item["symbol"]), 1001): item
                 for item in eligible
             }
             for index, future in enumerate(as_completed(futures), start=1):
@@ -709,13 +1018,18 @@ def _collect_snapshot(snapshot_id: str, cancel_event: threading.Event | None = N
                     raise InterruptedError("榜单计算已取消")
                 stock = futures[future]
                 try:
+                    bars = future.result()
                     metrics = calculate_observation_metrics(
-                        future.result(),
+                        bars,
                         float(stock["pe_ttm"]),
                         discard_signal_date=discard_today,
                         expected_signal_date=expected_signal_date,
+                        history_windows=tuple(int(v) for v in PARAMETERS["history_windows"]),
+                        drawdown_windows=tuple(int(v) for v in PARAMETERS["drawdown_windows"]),
+                        pe_max_exclusive=float(PARAMETERS["pe_max_exclusive"]),
+                        low_weights=PARAMETERS["low_weights"],
                     )
-                    if metrics:
+                    if metrics is not None:
                         results.append({
                             **metrics,
                             "symbol": str(stock["symbol"]),
@@ -736,9 +1050,26 @@ def _collect_snapshot(snapshot_id: str, cancel_event: threading.Event | None = N
                             "pe_history_source": stock.get("pe_history_source") or "",
                             "data_source": "PanWatch marketdata fundamentals, PE valuation history and adjusted daily bars",
                         })
+                    else:
+                        history_errors += 1
+                        valid_dates = sorted({
+                            str(getattr(bar, "date", "") or "")
+                            for bar in bars or []
+                            if _numeric(getattr(bar, "close", None)) is not None
+                            and float(getattr(bar, "close", 0) or 0) > 0
+                            and _numeric(getattr(bar, "volume", None)) is not None
+                            and float(getattr(bar, "volume", 0) or 0) > 0
+                        })
+                        reason = "empty_bars" if not bars else (
+                            f"latest_bar={valid_dates[-1]}" if valid_dates else "no_valid_bars"
+                        )
+                        logger.warning(
+                            "左侧榜日线缺失 %s expected=%s reason=%s",
+                            stock.get("symbol"), expected_signal_date, reason,
+                        )
                 except Exception as exc:
                     history_errors += 1
-                    logger.debug("左侧榜日线失败 %s: %s", stock.get("symbol"), exc)
+                    logger.warning("左侧榜日线失败 %s: %s", stock.get("symbol"), exc)
                 if index % 100 == 0 or index == len(eligible):
                     _update_snapshot(
                         snapshot_id,
@@ -757,36 +1088,28 @@ def _collect_snapshot(snapshot_id: str, cancel_event: threading.Event | None = N
 
         _update_snapshot(
             snapshot_id,
+            phase="risk",
+            message="自动核验独立 PE 与证券状态",
+        )
+        risk_by_symbol, risk_errors = _collect_risk_verification(
+            results,
+            signal_date,
+            snapshot_id=snapshot_id,
+            cancel_event=cancel_event,
+        )
+
+        _update_snapshot(
+            snapshot_id,
             phase="consensus",
             message="读取机构一致预期并计算 Forward PE",
         )
-        consensus_by_symbol: dict[str, dict[str, Any]] = {}
-        consensus_checked = 0
-        consensus_errors = 0
-        for item in results:
-            if cancel_event and cancel_event.is_set():
-                raise InterruptedError("榜单计算已取消")
-            symbol = str(item.get("symbol") or "")
-            try:
-                forecasts = provider.consensus(symbol, market="CN")
-                consensus_by_symbol[symbol] = calculate_forward_metrics(
-                    float(item.get("signal_close") or 0),
-                    forecasts,
-                    signal_date,
-                    min_analysts=int(PARAMETERS["consensus_min_analysts"]),
-                )
-            except Exception as exc:
-                consensus_errors += 1
-                logger.warning("左侧榜一致预期失败 %s: %s", symbol, exc)
-            consensus_checked += 1
-            if consensus_checked % 50 == 0 or consensus_checked == len(results):
-                _update_snapshot(
-                    snapshot_id,
-                    consensus_checked=consensus_checked,
-                    consensus_errors=consensus_errors,
-                    phase="consensus",
-                    message=f"一致预期 {consensus_checked}/{len(results)}",
-                )
+        consensus_by_symbol, consensus_errors = _collect_consensus(
+            provider,
+            results,
+            signal_date,
+            snapshot_id=snapshot_id,
+            cancel_event=cancel_event,
+        )
 
         db = SessionLocal()
         try:
@@ -798,7 +1121,11 @@ def _collect_snapshot(snapshot_id: str, cancel_event: threading.Event | None = N
             db.add_all([
                 LeftSideRankingItem(
                     snapshot_id=snapshot_id,
-                    **{**item, **consensus_by_symbol.get(str(item.get("symbol") or ""), {})},
+                    **{
+                        **item,
+                        **consensus_by_symbol.get(str(item.get("symbol") or ""), {}),
+                        **risk_by_symbol.get(str(item.get("symbol") or ""), {}),
+                    },
                 )
                 for item in results
             ])
@@ -806,15 +1133,30 @@ def _collect_snapshot(snapshot_id: str, cancel_event: threading.Event | None = N
             snapshot.history_checked = len(eligible)
             snapshot.history_passed = len(results)
             snapshot.history_errors = history_errors
-            snapshot.risk_pending_count = len(results)
+            snapshot.risk_checked_count = len(results)
+            snapshot.risk_errors = risk_errors
+            snapshot.risk_verified_count = sum(
+                1 for item in results
+                if risk_by_symbol.get(str(item.get("symbol") or ""), {}).get("risk_status") == "verified"
+            )
+            snapshot.risk_pending_count = sum(
+                1 for item in results
+                if risk_by_symbol.get(str(item.get("symbol") or ""), {}).get("risk_status") != "verified"
+            )
             snapshot.valuation_checked = valuation_checked
             snapshot.valuation_errors = valuation_errors
             snapshot.pe_percentile_passed = pe_percentile_passed
             snapshot.pe_percentile_missing = pe_percentile_missing
-            snapshot.consensus_checked = consensus_checked
+            snapshot.consensus_checked = len(results)
             snapshot.consensus_errors = consensus_errors
+            valuation_sources = sorted({
+                str(result.get("pe_history_source") or "")
+                for result in valuation_by_symbol.values()
+                if result.get("pe_history_source")
+            })
             snapshot.valuation_coverage = {
-                "source": "baostock",
+                "source": valuation_sources[0] if len(valuation_sources) == 1 else "mixed",
+                "sources": valuation_sources,
                 "window_years": int(PARAMETERS["pe_percentile_window_years"]),
                 "max_percentile": float(PARAMETERS["pe_percentile_max"]),
                 "min_samples": int(PARAMETERS["pe_percentile_min_samples"]),
@@ -833,12 +1175,18 @@ def _collect_snapshot(snapshot_id: str, cancel_event: threading.Event | None = N
                 or pe_percentile_missing > 0
                 or consensus_errors > 0
                 or history_errors > 0
+                or risk_errors > 0
                 or len(results) < len(eligible)
             )
             snapshot.status = "partial" if partial else "succeeded"
             snapshot.phase = "published"
             snapshot.coverage_status = "unverified"
-            snapshot.message = "观察榜已发布；股票池覆盖、PE 历史分位缺失项、证券风险状态和完整财务质量仍待核验"
+            snapshot.message = (
+                f"观察榜已发布；PE 分位有效 {pe_percentile_passed}/{valuation_checked}，"
+                f"缺失 {pe_percentile_missing}；日线可计算 {len(results)}/{len(eligible)}，"
+                f"未通过 {len(eligible) - len(results)}；风险核验通过 {snapshot.risk_verified_count}/{len(results)}，"
+                f"失败 {risk_errors}；股票池覆盖仍待核验"
+            )
             snapshot.lease_expires_at = None
             snapshot.finished_at = _now_utc_naive()
             snapshot.updated_at = snapshot.finished_at
@@ -986,6 +1334,8 @@ def serialize_snapshot(snapshot: LeftSideRankingSnapshot | None) -> dict[str, An
         "universe_total": snapshot.universe_total or 0,
         "excluded_st_count": snapshot.excluded_st_count or 0,
         "excluded_new_listing_count": snapshot.excluded_new_listing_count or 0,
+        "excluded_delisted_count": snapshot.excluded_delisted_count or 0,
+        "excluded_inactive_catalog_count": snapshot.excluded_inactive_catalog_count or 0,
         "universe_filter_source": snapshot.universe_filter_source or "",
         "universe_filter_observed_at": snapshot.universe_filter_observed_at or "",
         "listing_filter_source": snapshot.listing_filter_source or "",
@@ -1004,6 +1354,9 @@ def serialize_snapshot(snapshot: LeftSideRankingSnapshot | None) -> dict[str, An
         "history_passed": snapshot.history_passed or 0,
         "history_errors": snapshot.history_errors or 0,
         "risk_pending_count": snapshot.risk_pending_count or 0,
+        "risk_checked_count": snapshot.risk_checked_count or 0,
+        "risk_verified_count": snapshot.risk_verified_count or 0,
+        "risk_errors": snapshot.risk_errors or 0,
         "universe_observed_at": snapshot.universe_observed_at or "",
         "universe_source": snapshot.universe_source or "",
         "universe_age_seconds": snapshot.universe_age_seconds,

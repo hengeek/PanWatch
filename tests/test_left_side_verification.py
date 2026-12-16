@@ -20,6 +20,8 @@ class Rows:
 
 
 class Provider:
+    __panwatch_injected__ = True
+
     def __init__(self, *, pe='20', st='0', trading='1', status='1', daily=True):
         self.pe, self.st, self.trading, self.status, self.daily = pe, st, trading, status, daily
         self.logged_out = False
@@ -95,9 +97,37 @@ def test_unsupported_market_and_timeout_have_explanations(monkeypatch):
     def timeout(*args):
         raise subprocess.TimeoutExpired('worker', 45)
     monkeypatch.setattr(v, '_query_isolated', timeout)
+    monkeypatch.setattr(v, '_fallback_pe_value', lambda *a: {'pe': None, 'source': ''})
     r = v.verify_candidate('600519', '2026-11-09', 20, 'tencent', today=date(2026, 11, 10))
     assert r['patch']['pe_status'] == 'unknown'
-    assert '45' in r['checks'][0]['message']
+    assert '不可用' in r['checks'][0]['message']
+
+
+def test_baostock_failure_falls_back_to_eastmoney_pe_only(monkeypatch):
+    """BaoStock 不可用时降级到东财独立核对 PE；证券状态保持未核验，不产生 verified。"""
+    monkeypatch.setattr(v, '_query_isolated', lambda *a: (_ for _ in ()).throw(RuntimeError('blocked')))
+    monkeypatch.setattr(v, '_fallback_pe_value', lambda *a: {'pe': 20.02, 'source': 'eastmoney'})
+    r = v.verify_candidate('600519', '2026-11-09', 20.0, 'tencent', today=date(2026, 11, 10))
+    assert r['source'] == 'Eastmoney'
+    assert r['patch']['pe_status'] == 'verified'
+    assert r['patch']['pe_verified_value'] == 20.02
+    assert r['patch']['security_status'] == 'unknown'
+    assert r['patch']['security_trading_status'] == 'unknown'
+    from src.modules.strategy.left_side.verification import summarize_risk_status
+    assert summarize_risk_status(r['patch']) == 'unknown'
+    assert [c['key'] for c in r['checks']] == ['pe', 'security']
+
+
+def test_fallback_conflict_and_failure_paths(monkeypatch):
+    """东财兜底也会触发 PE 冲突判定；兜底本身失败时给出明确不可用说明。"""
+    monkeypatch.setattr(v, '_query_isolated', lambda *a: (_ for _ in ()).throw(RuntimeError('blocked')))
+    monkeypatch.setattr(v, '_fallback_pe_value', lambda *a: {'pe': 45.0, 'source': 'eastmoney'})
+    r = v.verify_candidate('600519', '2026-11-09', 20.0, 'tencent', today=date(2026, 11, 10))
+    assert r['patch']['pe_status'] == 'conflict'
+    monkeypatch.setattr(v, '_fallback_pe_value', lambda *a: {'pe': None, 'source': ''})
+    r2 = v.verify_candidate('600519', '2026-11-09', 20.0, 'tencent', today=date(2026, 11, 10))
+    assert r2['checks'][0]['status'] == 'unavailable'
+    assert r2['patch']['pe_status'] == 'unknown'
 
 
 def test_api_requires_auth_and_candidate_membership_without_saving(monkeypatch):

@@ -1,4 +1,6 @@
 import asyncio
+import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -17,6 +19,107 @@ def test_left_side_name_gate_normalizes_fullwidth_st_without_overmatching():
     assert rankings._is_name_excluded("ST示例")
     assert rankings._is_name_excluded("示例退市整理")
     assert not rankings._is_name_excluded("退出机制科技")
+
+
+def test_pe_percentile_query_stops_on_baostock_ip_blacklist():
+    class _BlockedProvider:
+        def valuation_history_response(self, *args, **kwargs):
+            return SimpleNamespace(
+                ok=False,
+                error="baostock login failed: 10001011 黑名单用户，请与管理员联系",
+                data=None,
+            )
+
+    with pytest.raises(rankings._BaoStockAccessBlocked, match="10001011"):
+        rankings._query_pe_percentile(
+            _BlockedProvider(),
+            "600519",
+            "2021-12-16",
+            "2026-12-16",
+            5,
+            250,
+            30,
+        )
+
+
+def test_pe_percentile_query_uses_fallback_attempt_before_aborting_on_blacklist():
+    class _BlockedWithFallbackProvider:
+        def valuation_history_response(self, *args, **kwargs):
+            return SimpleNamespace(
+                ok=False,
+                error="baostock 10001011 黑名单用户",
+                attempted_vendors=["baostock", "eastmoney"],
+                data=None,
+            )
+
+    with pytest.raises(RuntimeError, match="10001011"):
+        rankings._query_pe_percentile(
+            _BlockedWithFallbackProvider(),
+            "600519",
+            "2025-12-16",
+            "2026-12-16",
+            1,
+            180,
+            30,
+        )
+
+
+def test_pe_percentile_query_preserves_other_provider_errors():
+    class _FailedProvider:
+        def valuation_history_response(self, *args, **kwargs):
+            return SimpleNamespace(ok=False, error="connection reset", data=None)
+
+    with pytest.raises(RuntimeError, match="connection reset"):
+        rankings._query_pe_percentile(
+            _FailedProvider(),
+            "600519",
+            "2021-12-16",
+            "2026-12-16",
+            5,
+            250,
+            30,
+        )
+
+
+def test_current_pe_percentile_uses_one_year_and_180_valid_samples():
+    assert rankings.PARAMETERS["pe_percentile_window_years"] == 1
+    assert rankings.PARAMETERS["pe_percentile_min_samples"] == 180
+    assert rankings.PARAMETERS["valuation_batch_size"] == 16
+    assert rankings.PARAMETERS["valuation_workers"] == 4
+
+
+def test_pe_percentile_batch_uses_group_response_and_maps_each_symbol():
+    class _BatchProvider:
+        def __init__(self):
+            self.calls = []
+
+        def valuation_histories_response(self, symbols, **kwargs):
+            self.calls.append((symbols, kwargs))
+            return SimpleNamespace(
+                ok=True,
+                error="",
+                vendor="eastmoney",
+                data=[
+                    SimpleNamespace(symbol=code, date="2026-12-16", pe_ttm=20, source="eastmoney")
+                    for code in symbols
+                ],
+            )
+
+    provider = _BatchProvider()
+    results = rankings._query_pe_percentile_batch(
+        provider,
+        ["600519", "000001"],
+        "2025-12-16",
+        "2026-12-16",
+        1,
+        1,
+        30,
+    )
+
+    assert len(provider.calls) == 1
+    assert provider.calls[0][0] == ["600519", "000001"]
+    assert set(results) == {"600519", "000001"}
+    assert all(result["pe_percentile_status"] == "ok" for result in results.values())
 
 
 def test_date_only_review_expiry_uses_china_market_day():
@@ -111,6 +214,31 @@ def test_pe_percentile_marks_insufficient_and_stale_samples():
     )
     assert stale["pe_percentile"] is None
     assert stale["pe_percentile_status"] == "stale"
+
+
+def test_pe_percentile_defaults_to_one_year_and_180_samples():
+    as_of = date(2026, 12, 15)
+    points = [
+        SimpleNamespace(
+            date=(as_of - timedelta(days=364 - index)).isoformat(),
+            pe_ttm=10.0,
+            source="eastmoney",
+        )
+        for index in range(365)
+    ]
+    points.append(
+        SimpleNamespace(
+            date=(as_of - timedelta(days=366)).isoformat(),
+            pe_ttm=1000.0,
+            source="eastmoney",
+        )
+    )
+
+    result = rankings.calculate_pe_percentile(points, as_of.isoformat())
+
+    assert result["pe_percentile_window"] == 1
+    assert result["pe_percentile_samples"] == 365
+    assert result["pe_percentile_status"] == "ok"
 
 
 def test_pe_percentile_admission_rejects_only_valid_samples_above_threshold():
@@ -928,3 +1056,212 @@ def test_portfolio_backtest_replays_only_persisted_approved_plans_and_suppresses
         assert result["result"]["performance_valid"] is False
         assert result["result"]["summary"] is None
         assert result["result"]["data_gap"]["symbols"] == ["600000"]
+
+
+def _consensus_bars(count: int) -> list[SimpleNamespace]:
+    """造 count 根日期唯一、收盘价单调下行的日线:末根即历史最低。"""
+    start = date(2020, 1, 1)
+    return [
+        SimpleNamespace(
+            date=(start + timedelta(days=index)).isoformat(),
+            close=2000.0 - index,
+            open=2000.0 - index,
+            high=2001.0 - index,
+            low=1999.0 - index,
+            volume=1.0,
+        )
+        for index in range(count)
+    ]
+
+
+def test_collect_consensus_runs_symbols_concurrently(monkeypatch):
+    """一致预期阶段逐只串行时是全扫描最慢的一段,应并发执行。"""
+    monkeypatch.setattr(rankings, "_update_snapshot", lambda *a, **k: None)
+    monkeypatch.setitem(rankings.PARAMETERS, "consensus_workers", 4)
+
+    active = 0
+    peak = 0
+    guard = threading.Lock()
+
+    class _Provider:
+        def consensus(self, symbol, *, market="CN"):
+            nonlocal active, peak
+            with guard:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.05)
+            with guard:
+                active -= 1
+            return [_forecast(2026, 5.0, 10), _forecast(2027, 6.0, 10), _forecast(2028, 7.0, 10)]
+
+    results = [{"symbol": f"60000{index}", "signal_close": 100.0} for index in range(8)]
+    out, errors = rankings._collect_consensus(
+        _Provider(), results, "2026-11-12", snapshot_id="snap-1"
+    )
+
+    assert errors == 0
+    assert len(out) == 8
+    assert peak > 1, f"应并发执行,实际峰值并发 {peak}"
+    assert out["600000"]["forward_pe"] == pytest.approx(20.0, abs=0.01)
+
+
+def test_collect_consensus_isolates_single_symbol_failure(monkeypatch):
+    """单只标的取数失败只计入 errors,其余标的仍应产出结果。"""
+    monkeypatch.setattr(rankings, "_update_snapshot", lambda *a, **k: None)
+
+    class _Provider:
+        def consensus(self, symbol, *, market="CN"):
+            if symbol == "600001":
+                raise RuntimeError("ths unavailable")
+            return [_forecast(2026, 5.0, 10)]
+
+    results = [
+        {"symbol": "600000", "signal_close": 100.0},
+        {"symbol": "600001", "signal_close": 100.0},
+        {"symbol": "600002", "signal_close": 100.0},
+    ]
+    out, errors = rankings._collect_consensus(
+        _Provider(), results, "2026-11-12", snapshot_id="snap-1"
+    )
+
+    assert errors == 1
+    assert set(out) == {"600000", "600002"}
+    assert out["600000"]["forward_pe"] == pytest.approx(20.0, abs=0.01)
+
+
+def test_collect_consensus_aborts_on_cancel(monkeypatch):
+    """取消事件置位后应中断整段一致预期,不再继续等剩余标的。"""
+    monkeypatch.setattr(rankings, "_update_snapshot", lambda *a, **k: None)
+    cancel_event = threading.Event()
+    cancel_event.set()
+
+    class _Provider:
+        def consensus(self, symbol, *, market="CN"):
+            return [_forecast(2026, 5.0, 10)]
+
+    results = [{"symbol": f"60000{index}", "signal_close": 100.0} for index in range(4)]
+    with pytest.raises(InterruptedError):
+        rankings._collect_consensus(
+            _Provider(), results, "2026-11-12", snapshot_id="snap-1", cancel_event=cancel_event
+        )
+
+
+def test_collect_risk_verification_sets_status_per_symbol(monkeypatch):
+    """自动风险核验阶段按标的落状态: 通过/risk/失败均不中断快照。"""
+    from src.modules.strategy.left_side import verification
+
+    monkeypatch.setattr(rankings, "_update_snapshot", lambda *a, **k: None)
+    monkeypatch.setitem(rankings.PARAMETERS, "risk_workers", 4)
+
+    def make_patch(pe_status="verified", security="normal", trading="trading"):
+        return {
+            "pe_status": pe_status,
+            "security_status": security,
+            "security_trading_status": trading,
+        }
+
+    def fake_verify(symbol, signal_date, observed_pe, observed_source):
+        if symbol == "600001":
+            return {"patch": make_patch(pe_status="conflict"), "checks": [{"key": "pe", "status": "conflict", "message": "偏差"}], "checked_at": "2026-11-12T10:00:00", "source": "BaoStock"}
+        if symbol == "600002":
+            raise RuntimeError("baostock unavailable")
+        if symbol == "600003":
+            return {"patch": make_patch(security="suspended", trading="suspended"), "checks": [], "checked_at": "2026-11-12T10:00:00", "source": "BaoStock"}
+        return {"patch": make_patch(), "checks": [{"key": "pe", "status": "verified", "message": "ok"}], "checked_at": "2026-11-12T10:00:00", "source": "BaoStock"}
+
+    monkeypatch.setattr(verification, "verify_candidate", fake_verify)
+    results = [
+        {"symbol": "600000", "pe_ttm": 20.0, "pe_source": "tencent"},
+        {"symbol": "600001", "pe_ttm": 20.0, "pe_source": "tencent"},
+        {"symbol": "600002", "pe_ttm": 20.0, "pe_source": "tencent"},
+        {"symbol": "600003", "pe_ttm": 20.0, "pe_source": "tencent"},
+    ]
+    risk_by_symbol, risk_errors = rankings._collect_risk_verification(
+        results, "2026-11-12", snapshot_id="snap-1"
+    )
+
+    assert risk_errors == 1
+    assert risk_by_symbol["600000"]["risk_status"] == "verified"
+    assert risk_by_symbol["600001"]["risk_status"] == "risk"
+    assert risk_by_symbol["600002"]["risk_status"] == "unknown"
+    assert risk_by_symbol["600003"]["risk_status"] == "risk"
+    assert risk_by_symbol["600000"]["risk_source"] == "BaoStock"
+
+
+def test_collect_risk_verification_aborts_on_cancel(monkeypatch):
+    monkeypatch.setattr(rankings, "_update_snapshot", lambda *a, **k: None)
+    cancel_event = threading.Event()
+    cancel_event.set()
+    results = [{"symbol": f"60000{index}", "pe_ttm": 20.0, "pe_source": "tencent"} for index in range(4)]
+    with pytest.raises(InterruptedError):
+        rankings._collect_risk_verification(
+            results, "2026-11-12", snapshot_id="snap-1", cancel_event=cancel_event
+        )
+
+
+@pytest.mark.parametrize("patch, expected", [
+    ({"pe_status": "verified", "security_status": "normal", "security_trading_status": "trading"}, "verified"),
+    ({"pe_status": "conflict", "security_status": "normal", "security_trading_status": "trading"}, "risk"),
+    ({"pe_status": "verified", "security_status": "st", "security_trading_status": "trading"}, "risk"),
+    ({"pe_status": "verified", "security_status": "normal", "security_trading_status": "suspended"}, "risk"),
+    ({"pe_status": "unknown", "security_status": "unknown", "security_trading_status": "unknown"}, "unknown"),
+])
+def test_summarize_risk_status_reduces_patch_to_badge(patch, expected):
+    from src.modules.strategy.left_side.verification import summarize_risk_status
+
+    assert summarize_risk_status(patch) == expected
+
+
+def test_observation_metrics_read_parameter_windows_and_weights():
+    """PARAMETERS 里的窗口/权重/PE 上限必须真的生效,不能只是摆设。"""
+    bars = _consensus_bars(300)
+    metrics = rankings.calculate_observation_metrics(
+        bars,
+        15.0,
+        history_windows=(60, 250),
+        drawdown_windows=(5,),
+        pe_max_exclusive=50.0,
+        low_weights={"pe": 0.5, "low_60": 0.3, "low_250": 0.2},
+    )
+
+    assert metrics is not None
+    assert metrics["low_60"] == pytest.approx(100.0)  # 300 根单调下行,前 60 根都高于当前
+    assert metrics["low_250"] == pytest.approx(100.0)
+    assert "low_1000" not in metrics  # 不在请求的窗口里,不产出该键
+    assert metrics["drawdown_5"] == pytest.approx(100.0 * 4 / 1705, abs=1e-6)
+    assert "drawdown_10" not in metrics
+    # 50 上限下 PE 15 → value_score 70;low_60=low_250=100 → 0.5*70+0.3*100+0.2*100 = 85
+    assert metrics["low_composite"] == pytest.approx(85.0)
+
+
+def test_observation_metrics_drop_composite_when_60_or_250_window_removed():
+    """综合分口径固定依赖 60/250 日低位;窗口缺任一个时宁可为 None,不换口径。"""
+    bars = _consensus_bars(300)
+    metrics = rankings.calculate_observation_metrics(
+        bars, 15.0, history_windows=(20, 60), drawdown_windows=(5,)
+    )
+
+    assert metrics is not None
+    assert metrics["low_60"] == pytest.approx(100.0)
+    assert "low_250" not in metrics
+    assert metrics["low_composite"] is None
+
+
+def test_observation_metrics_default_parameters_match_documented_weights():
+    """默认参数必须与既有口径完全一致:PE 上限 30、权重 20/40/40、窗口 60/250/1000。"""
+    assert rankings.PARAMETERS["pe_min_exclusive"] == 0
+    assert rankings.PARAMETERS["pe_max_exclusive"] == 30
+    assert rankings.PARAMETERS["low_weights"] == {"pe": 0.20, "low_60": 0.40, "low_250": 0.40}
+    assert rankings.PARAMETERS["history_windows"] == [60, 250, 1000]
+    assert rankings.PARAMETERS["drawdown_windows"] == [10, 30, 90]
+    assert rankings.PARAMETERS["consensus_workers"] >= 1
+
+    bars = _consensus_bars(1100)
+    metrics = rankings.calculate_observation_metrics(bars, 15.0)
+
+    assert metrics is not None
+    assert metrics["low_60"] == pytest.approx(100.0)
+    assert metrics["low_1000"] == pytest.approx(100.0)
+    assert metrics["drawdown_90"] == pytest.approx(100.0 * 89 / 990, abs=1e-6)
+    # value_score = 100*(30-15)/30 = 50; 0.2*50 + 0.4*100 + 0.4*100 = 90
+    assert metrics["low_composite"] == pytest.approx(90.0)

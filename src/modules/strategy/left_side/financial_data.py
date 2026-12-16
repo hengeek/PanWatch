@@ -314,6 +314,15 @@ def _quarter_parts(period: date) -> tuple[int, int]:
 def _baostock_rows(bs: Any, method: str, code: str, year: int, quarter: int) -> list[dict[str, Any]]:
     response = getattr(bs, method)(code=code, year=year, quarter=quarter)
     if getattr(response, "error_code", "0") != "0":
+        from marketdata.vendors.baostock_valuation import BaostockBlockedError
+
+        error_code = str(getattr(response, "error_code", ""))
+        error_msg = str(getattr(response, "error_msg", ""))
+        if error_code == "10001011" or "黑名单用户" in error_msg:
+            raise BaostockBlockedError(
+                f"BaoStock financial query blocked (error_code={error_code}): {error_msg}",
+                newly_blocked=True,
+            )
         raise RuntimeError("BaoStock 查询失败")
     fields = list(getattr(response, "fields", []) or [])
     rows: list[dict[str, Any]] = []
@@ -341,10 +350,10 @@ def _baostock_check(
         query_periods.update({(year - 1, 4), (year - 1, quarter)})
     financial_rows: dict[tuple[int, int], dict[str, Any]] = {}
     debt_row: dict[str, Any] | None = None
-    login = bs.login()
-    if getattr(login, "error_code", "1") != "0":
-        raise RuntimeError("BaoStock 登录失败")
-    try:
+    from marketdata.vendors.baostock_valuation import baostock_session
+    from src.platform.marketdata.marketdata_client import get_baostock_lock_config
+
+    with baostock_session(bs, get_baostock_lock_config()):
         for query_year, query_quarter in sorted(query_periods):
             rows = _baostock_rows(bs, "query_profit_data", market_code, query_year, query_quarter)
             row = next((item for item in rows if _date(item.get("statDate")) == _period_for(query_year, query_quarter)), None)
@@ -352,11 +361,6 @@ def _baostock_check(
                 financial_rows[(query_year, query_quarter)] = row
         debt_rows = _baostock_rows(bs, "query_balance_data", market_code, year, quarter)
         debt_row = next((item for item in debt_rows if _date(item.get("statDate")) == report_period), None)
-    finally:
-        try:
-            bs.logout()
-        except Exception:
-            logger.debug("BaoStock logout failed", exc_info=True)
 
     ttm_value: float | None = None
     pub_dates: list[date] = []
