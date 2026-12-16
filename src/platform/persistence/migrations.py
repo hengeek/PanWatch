@@ -2613,6 +2613,79 @@ def _m153_left_side_universe_filters(conn: Connection) -> None:
         _add_column_if_missing(conn, "left_side_ranking_snapshots", column, sql)
 
 
+def _m154_watch_price_snapshot(conn: Connection) -> None:
+    """Store the best-effort quote snapshot captured when a stock is added to watchlist."""
+    _add_column_if_missing(
+        conn, "stocks", "watch_price",
+        "ALTER TABLE stocks ADD COLUMN watch_price REAL",
+    )
+    _add_column_if_missing(
+        conn, "stocks", "watch_price_at",
+        "ALTER TABLE stocks ADD COLUMN watch_price_at DATETIME",
+    )
+
+
+def _m155_ths_a_share_kline_metadata(conn: Connection) -> None:
+    """Rename the built-in THS K-line source after enabling all A-share markets."""
+    if not _has_table(conn, "data_sources"):
+        return
+    rows = conn.execute(
+        text(
+            """SELECT id, name, config FROM data_sources
+               WHERE type='kline' AND provider='ths'"""
+        )
+    ).fetchall()
+    for row in rows:
+        if str(row.name or "") != "同花顺北交所K线":
+            continue
+        config = json.loads(row.config or "{}")
+        if config.get("description") == "同花顺日线，仅补腾讯未覆盖的北交所证券。":
+            config["description"] = (
+                "同花顺前复权日线，覆盖沪市、深市与北交所；作为腾讯日线备用源。"
+            )
+        conn.execute(
+            text("UPDATE data_sources SET name=:name, config=:config WHERE id=:id"),
+            {
+                "id": row.id,
+                "name": "同花顺 A 股 K 线",
+                "config": json.dumps(config, ensure_ascii=False),
+            },
+        )
+
+
+def _m156_left_side_delisted_filter_count(conn: Connection) -> None:
+    """Record the number of known delisted symbols excluded before left-side ranking."""
+    _add_column_if_missing(
+        conn,
+        "left_side_ranking_snapshots",
+        "excluded_delisted_count",
+        "ALTER TABLE left_side_ranking_snapshots ADD COLUMN excluded_delisted_count INTEGER DEFAULT 0",
+    )
+
+
+def _m157_left_side_active_catalog_filter_count(conn: Connection) -> None:
+    """Record exclusions inferred from a current active A-share catalog."""
+    _add_column_if_missing(
+        conn,
+        "left_side_ranking_snapshots",
+        "excluded_inactive_catalog_count",
+        "ALTER TABLE left_side_ranking_snapshots ADD COLUMN excluded_inactive_catalog_count INTEGER DEFAULT 0",
+    )
+
+
+def _m158_left_side_auto_risk_verification(conn: Connection) -> None:
+    """Store pipeline-stage automatic risk verification on items and snapshots."""
+    for column, sql in (
+        ("risk_checks", "ALTER TABLE left_side_ranking_items ADD COLUMN risk_checks JSON DEFAULT '[]'"),
+        ("risk_checked_at", "ALTER TABLE left_side_ranking_items ADD COLUMN risk_checked_at TEXT DEFAULT ''"),
+        ("risk_source", "ALTER TABLE left_side_ranking_items ADD COLUMN risk_source TEXT DEFAULT ''"),
+        ("risk_checked_count", "ALTER TABLE left_side_ranking_snapshots ADD COLUMN risk_checked_count INTEGER DEFAULT 0"),
+        ("risk_verified_count", "ALTER TABLE left_side_ranking_snapshots ADD COLUMN risk_verified_count INTEGER DEFAULT 0"),
+        ("risk_errors", "ALTER TABLE left_side_ranking_snapshots ADD COLUMN risk_errors INTEGER DEFAULT 0"),
+    ):
+        _add_column_if_missing(conn, sql.split()[2], column, sql)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(101, "agent_config_kind_and_visibility", _m101_agent_config_kind),
     Migration(102, "backfill_agent_kind_data", _m102_backfill_agent_kind),
@@ -2667,6 +2740,11 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(151, "market_events", _m151_market_events),
     Migration(152, "event_alerts", _m152_event_alerts),
     Migration(153, "left_side_universe_filters", _m153_left_side_universe_filters),
+    Migration(154, "watch_price_snapshot", _m154_watch_price_snapshot),
+    Migration(155, "ths_a_share_kline_metadata", _m155_ths_a_share_kline_metadata),
+    Migration(156, "left_side_delisted_filter_count", _m156_left_side_delisted_filter_count),
+    Migration(157, "left_side_active_catalog_filter_count", _m157_left_side_active_catalog_filter_count),
+    Migration(158, "left_side_auto_risk_verification", _m158_left_side_auto_risk_verification),
 )
 
 

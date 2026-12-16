@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import math
 import threading
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, Query
@@ -59,6 +61,9 @@ class StockResponse(BaseModel):
     market: str
     asset_type: AssetType = "stock"
     sort_order: int
+    watch_price: float | None = None
+    watch_price_at: str | None = None
+    created_at: str | None = None
     agents: list[StockAgentInfo] = []
 
     class Config:
@@ -112,6 +117,9 @@ def _stock_to_response(stock: Stock, agent_display_names: dict[str, str] | None 
         "market": stock.market,
         "asset_type": infer_asset_type(stock.name, getattr(stock, "asset_type", None)),
         "sort_order": stock.sort_order or 0,
+        "watch_price": getattr(stock, "watch_price", None),
+        "watch_price_at": _format_stock_timestamp(getattr(stock, "watch_price_at", None)),
+        "created_at": _format_stock_timestamp(getattr(stock, "created_at", None)),
         "agents": [
             {
                 "agent_name": sa.agent_name,
@@ -124,6 +132,30 @@ def _stock_to_response(stock: Stock, agent_display_names: dict[str, str] | None 
             if infer_agent_kind(sa.agent_name) == AGENT_KIND_WORKFLOW
         ],
     }
+
+
+def _format_stock_timestamp(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    stamp = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _capture_watch_price(symbol: str, market: str) -> tuple[float | None, datetime | None]:
+    """Fetch an optional baseline quote. A provider failure must not block adding a watch."""
+    try:
+        rows = md_quote_rows([symbol], market)
+        row = next((item for item in rows if str(item.get("symbol")) == symbol), None)
+        price = float(row.get("current_price")) if row else 0.0
+        if not math.isfinite(price) or price <= 0:
+            return None, None
+        # This timestamp records when PanWatch captured the baseline, distinct from
+        # the provider's source timestamp, which may be absent or timezone-ambiguous.
+        captured_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        return price, captured_at
+    except Exception as exc:
+        logger.warning("关注标的 %s %s 时未能采集关注参考价: %s", market, symbol, exc)
+        return None, None
 
 
 @router.get("/markets/status")
@@ -263,7 +295,13 @@ def create_stock(stock: StockCreate, db: Session = Depends(get_db)):
     max_order = db.query(func.max(Stock.sort_order)).scalar() or 0
     values = stock.model_dump()
     values["asset_type"] = infer_asset_type(stock.name, stock.asset_type)
-    db_stock = Stock(**values, sort_order=int(max_order) + 1)
+    watch_price, watch_price_at = _capture_watch_price(stock.symbol, stock.market)
+    db_stock = Stock(
+        **values,
+        sort_order=int(max_order) + 1,
+        watch_price=watch_price,
+        watch_price_at=watch_price_at,
+    )
     db.add(db_stock)
     db.commit()
     db.refresh(db_stock)
