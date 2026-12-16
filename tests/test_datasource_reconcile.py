@@ -86,6 +86,13 @@ def test_reconcile_deletes_orphans_keeps_user_custom_and_fills_missing_defaults(
 
     # 缺失的默认被补回
     assert ("kline", "eastmoney") in remaining
+    assert ("kline", "ths") in remaining
+    assert ("valuation_history", "eastmoney") in remaining
+    baostock_valuation = remaining[("valuation_history", "baostock")]
+    assert baostock_valuation.config["lock_path"].endswith("baostock-valuation.lock")
+    assert baostock_valuation.config["block_cooldown_hours"] == 6.0
+    assert remaining[("listing_info", "baostock")].config["lock_path"] == baostock_valuation.config["lock_path"]
+    assert remaining[("st_symbols", "baostock")].config["lock_path"] == baostock_valuation.config["lock_path"]
 
     # summary 里能看到删除记录
     deleted_pairs = {(d["type"], d["provider"]) for d in result["deleted"]}
