@@ -213,3 +213,78 @@ spec：[FEAT-001](../../features/FEAT-001-a-share-data-enrichment.md)；plan：[
   4. 回测 `PriceBar` 增加 `price_basis`：逐标的日线标记 `qfq`，全市场 TDX 截面标记 `raw`。发现页元数据注明 TDX 的涨跌幅以原始前收盘价计算。
 - 验证：`python -m py_compile`（本次修改的 7 个 Python 文件）PASS；`git diff --check` PASS；pytest 未执行。未发起网络请求、未改共享数据库。仍需受影响后端测试与真实 UI/源业务验收。
 - 剩余边界：源包没有某证券 `.day` 文件时无法区分未上市、退市和源遗漏；TDX 仍不提供权威停牌原因；未经公司行为调整的 `raw_previous_close` 涨跌幅在除权除息日可能与行情软件显示不同。
+
+## 2026-12-16 FEAT-001 PE 历史字段名修复
+
+- 现象：本地数据库中两条 `signal_date=2026-12-15` 的已发布快照均为 `partial`。它们分别检查了 1,733 和 1,749 只当前 PE 合格股票，PE 分位缺失数与检查数相同；`valuation_errors` 均为 0。
+- 另一项持续触发条件：股票池缓存元数据当前固定返回 `catalog_coverage_verified=false`，而快照部分完成判定要求此值为真。目录虽读取成功且缓存未过期，股票池完整性仍须单独核验；因此单修复 PE 字段也不会让快照自动变为 `succeeded`。
+- 原因：BaoStock `query_history_k_data_plus` 的换手率字段名为 `turn`，适配器请求了不存在的 `turnover`。市场数据 Engine 把无可用供应商结果表现为空列表，业务层因此记录为 PE 样本缺失，而不是逐只估值异常。
+- 修复：`baostock_valuation.py` 的字段列表由 `turnover` 改为 `turn`，同步说明与当前产品文档。依据：[BaoStock Python API 文档](https://github.com/baostock/baostock/blob/master/docs/pythonAPI.md)。
+- 同批快照的日线结果仍不完整：`history_passed` 分别为 777/1,733 和 826/1,749，`history_errors` 均为 0。现有快照没有保存未生成指标的逐股原因；这与 PE 字段错误是独立问题，本次未能定位其上游行情原因。
+- 限制与验证：未发起真实 BaoStock 请求或重跑全市场刷新，因此只能确认字段名与官方 API 文档一致，不能宣称外部数据已恢复。历史快照保持原样；修复须部署后由新刷新验证。自动化测试未运行。
+
+## 2026-12-16 左侧日线补源与 BaoStock 并发限制
+
+- 现有数据确认：已发布快照 `7056c1c0-ed44-4580-9fdf-080cc289390f`（信号日 2026-12-16）检查 1,743 只 PE 合格标的，802 只 PE 分位有效、211 只缺失、估值异常计数 0；日线可计算 929/1,013，仍有 84 只未生成指标。已发布 929 行中 PE 状态为 `ok=802`、`unavailable=119`、`insufficient_samples=8`。因此 `turn` 字段修复已恢复部分 PE 分位，但不是全量恢复。
+- 日线原因与修复：腾讯对 `bj920001` 返回 HTTP 501，东财日线查询对北交所和沪市代码均出现连接断开；证券代码映射正确。已新增同花顺北交所 K 线备用源，并在采集器中接受北交所可用的较短历史。真实 `920001` 查询取得 962 根前复权日线（2022-12-27 至 2026-12-16），观察指标计算成功。全量快照尚未完成，不能报告 84 只全部补齐。
+- 全量刷新尝试 `a93b4c67-bd88-40a0-815f-1e154c6c6819`：使用四进程独立脚本刷新时，BaoStock 在估值历史约 1,000/1,743 项处返回 `10001011` /“黑名单用户，请与管理员联系”；该快照已记为 failed，未发布榜单。根据 [BaoStock 官方访问规则](https://www.baostock.com/blacklist)，禁止并发连接，首次黑名单通常冻结 6 小时。不要用服务之外的并行进程刷新 BaoStock。
+- 修正：移除 PE 历史的进程池并恢复到正在运行的服务进程内串行查询；市场数据客户端新增保留估值查询供应商错误的响应接口，左侧刷新会统计明确供应商错误，遇到黑名单立即失败，避免把整批空结果当普通缺失继续请求。上市资料查询保留单次批量拉取优化。
+- 自动化验证：相关定向测试 66 项通过，12 条既有 Pydantic 弃用警告；`py_compile` 与 `git diff --check` 通过。
+- 验收状态：PE 字段修复通过 `7056…` 快照验证；北交所备用日线通过 `920001` 单标的真实查询验证；新全量快照因 BaoStock IP 限制 **未执行完成**，日线缺失总数是否清零 **未验证**。开发服务已热加载新代码；待供应商解除限制后，从服务中手动刷新一次即可完成全量验收，之后按既有交易日 08:00 调度自动运行，无需每天手动启动。
+
+## 2026-12-16 左侧一年 PE 分位、当前目录兜底与刷新验收
+
+- 需求：解释 2026-12-15 快照为何为 `partial`；把 PE 历史缩到一年；查明日线缺失；避免 BaoStock 黑名单期间未知上市状态被当作正常并继续请求。
+- 2026-12-15 旧快照证据：两条快照分别检查 1,733 和 1,749 只，五年 PE 分位均 `0` 通过、全数缺失，`valuation_errors=0`，榜单行状态为 `unavailable`。原因为 BaoStock 字段名 `turnover` 错误，应为 `turn`；空列表回退未上报为逐只异常。日线另有 777/1,733 和 826/1,749 只得到完整指标。旧快照未被改写。
+- 新的一年窗口快照 `c5f950cc-daea-448c-a370-df3390482bf0`（信号日 2026-12-16）：估值源为 Eastmoney；1,740 只查询，986 只分位通过、148 只缺失、606 只超限，`valuation_errors=0`。已保存结果中有 121 只因一年窗口有效样本少于 180 而缺分位。日线为 1,107/1,134，27 只没有完整指标；当前股票池覆盖未核验，所以仍为 `partial`。这确认了新快照的一年 PE 分位恢复，旧 12-15 快照仍保留原值。
+- 补源与防护：新增经规模/代码格式校验的 AKShare 当前沪深 A 股目录兜底；30 秒超时、进程内 6 小时缓存；对缺失的沪深代码不在目录时另计 `excluded_inactive_catalog_count`，不误称退市；北交所缺失状态保留未知。此目录没有历史成分日期，历史日期不调用，含该来源的快照会被回测 readiness 拒绝。BaoStock 查询仍通过进程锁、跨进程锁与持久熔断保护；估值黑名单时走 Eastmoney，日线加入同花顺沪深北交所 K 线源。
+- 真实兜底结果：快照 `59f16fa0-c08f-431d-907b-760b43e9b171` 读取有效当前目录，来源 `akshare_active_catalog`，27 只沪深目录缺失代码在日线前剔除；PE 统计 986 通过、121 样本不足、估值错误 0。日线阶段到 1,100/1,107、1,100 成功、0 错误时，应用热重载将任务标记为失败；最终榜单没有发布，不能把这组中间计数登记为完整刷新验收。旧的完整快照 `c5f...` 仍是当前可用结果。
+- 本地验证：`pytest -q tests/test_left_side_universe.py tests/test_left_side_strategy.py tests/test_etf_support.py` → PASS（81 passed，3 条既有 Pydantic 弃用警告）；`pnpm exec tsc -b --pretty false` → PASS；`pnpm run check:i18n` → PASS；`git diff --check` 和相关 `py_compile` → PASS。迁移 157 已在本地数据库应用。
+- 样本窗口判断：一年 PE 分位约覆盖 240 个交易日，减少多个盈利/利率周期混杂；180 个有效样本是约 75% 覆盖的下限。PE_TTM 的 TTM 指过去 12 个月利润口径，与分位回看年数不同。价格榜的 1,000 日指标是单独的约四年价格位置输入，不进入综合低位分；本次没有移除该榜。
+- 遗留验收：需要本地服务热重载稳定后再完成一次完整刷新，确认 `history_passed/history_errors` 和最终发布状态。每天交易日 08:00 自动刷新，无需日常手动运行；该次手动刷新只用于验收本次修复。
+
+## 2026-12-16 快照阶段自动风险核验（方案 A）
+
+- 背景：左侧工作台人工复核等四个面板按用户要求移除后，候选行 `risk_status` 再无人写入，页面风险核验列恒为"待核验"。用户选择方案 A：把自动核验下沉到快照流水线，发布前批量完成，页面只读展示。
+- 实现：`_collect_snapshot` 在日线与一致预期之间新增 `risk` 阶段，`_collect_risk_verification` 以 `risk_workers=4` 并发调用 `verify_candidate`（BaoStock 独立核对同一信号日 PE_TTM、上市/退市、ST 与最近应有交易日停牌状态）。新增 `summarize_risk_status` 把逐项结果归约为 `verified` / `risk` / `unknown`。注入 provider（测试）直接 login/logout，不经过共享锁与熔断器，避免测试读真实锁文件。
+- 数据：`left_side_ranking_items` 新增 `risk_checks`（JSON 分项检查）、`risk_checked_at`、`risk_source`；快照新增 `risk_checked_count`、`risk_verified_count`、`risk_errors`（迁移 158，可重复执行）。核验失败计入 `risk_errors` 并使快照保持 `partial`；单只失败降级为 `unknown` 不中断快照。
+- 前端：风险列按状态渲染徽章（核验通过/发现风险/未能核验/待核验），悬停显示核验来源、时间与各分项说明；统计卡显示"通过 {{verified}}/{{checked}} · 失败 {{errors}}"。
+- 测试：`_collect_risk_verification` 的状态归约、单只失败隔离与取消中断各有用例；`summarize_risk_status` 参数化 5 例；`test_listing_info` 夹具补齐锁路径隔离，防止本机熔断状态泄漏进测试。
+- 本地验证：`pytest tests/test_left_side_strategy.py tests/test_left_side_verification.py tests/test_left_side_universe.py` → PASS（76 passed）；`pytest packages/marketdata/tests` → PASS（268 passed）；`pnpm exec tsc -b` 与 `check:i18n` → PASS。注意：本机 BaoStock 熔断器因真实黑名单在冷却中（约至 2026-12-17 01:48），下一次全量刷新的风险核验阶段可能整段降级为 `unknown` 并使快照 `partial`，属预期降级而非缺陷；冷却结束后刷新即可验收真实核验结果。
+
+## 2026-12-16 自动风险核验新增东财 PE 兜底
+
+- 背景：方案 A 的核验阶段原只有 BaoStock 一个来源；本机熔断器冷却期间整段核验降级为 `unknown`，无兜底。用户要求补充降级策略。
+- 实现：`verification.py` 新增 `_fallback_pe_value` 与 `_verify_with_fallback`。BaoStock 查询失败（超时、熔断、黑名单）时，自动改用估值历史引擎（已注册 Eastmoney 兜底）取同一信号日 PE_TTM 独立核对；东财证据链接指向个股估值分析页。降级结果最多为 `unknown`（PE 核验通过但证券状态未核验）——东财估值历史不提供 ST/退市/停牌状态，不会给出证券 `verified` 或 `risk` 结论；兜底本身失败时给出明确不可用说明。
+- 边界保持：`pe_confirmation_errors` 的全部硬条件（同日、0 < PE < 30、来源独立、偏差 ≤ max(0.05, 1%)、HTTPS 证据）在兜底路径同样生效；来源独立对比同时防 BaoStock 与腾讯（榜单源）混淆。
+- 测试：新增兜底成功（`verified` PE + 证券 `unknown` → 综合 `unknown`）、兜底冲突（PE 偏差 → `conflict`）、兜底失败（明确不可用）三个用例；既有 45 秒超时文案断言随新文案更新。
+- 本地验证：`pytest tests/test_left_side_verification.py tests/test_left_side_strategy.py tests/test_left_side_universe.py packages/marketdata/tests` → PASS（346 passed）；`pnpm exec tsc -b`、`check:i18n` → PASS。真实东财兜底请求未发起（本机 IP 此前触发东财 push2 限流），待熔断与限流解除后由下一次快照刷新验收。
+
+## 2026-12-16 最终全量刷新验收
+
+- 正式库已发布快照 `d6a6acd4-7db2-4032-8ca6-67b91eb49e4f`，信号日 `2026-12-16`，状态 `partial`，榜单行数 1,107。
+- PE 历史按一年窗口检查 1,713 只：986 只分位有效、121 只因不足 180 个有效正 PE 样本而缺失、606 只超过 30 分位门槛，`valuation_errors=0`。这确认一年 PE 分位已恢复；旧 12 月 15 日快照维持原值。
+- 当前目录兜底来源为 `akshare_active_catalog`，日线请求前排除 27 只当前沪深目录不存在的旧代码；剩余 1,107 只日线全部完成，`history_passed=1107`、`history_errors=0`。
+- 风险阶段检查 1,107 只，接口错误 0，但 `risk_verified_count=0`、`risk_pending_count=1107`：BaoStock 熔断期间东财仅能核验 PE，不能权威核验 ST/退市/停牌；1 只（600188）存在独立 PE 冲突，其余证券状态待核验。不得据此批准计划。
+- 一致预期检查 1,107 只，`consensus_errors=0`。最终状态仍为 `partial`，因为 121 只 PE 分位样本不足且 A 股股票池总覆盖仍为 `unverified`；不是日线数据不完整。
+- 发布修复：全流程验证发现快照最终保存引用了未定义的 `consensus_checked`。已改为以处理结果数 `len(results)` 记录检查数；之后正式刷新已完成并发布。
+- 重试记录：独立进程尝试 `b1a1b81b-9fd8-462b-8d95-8a7a8fcc25ce` 在估值阶段被正式服务的启动恢复逻辑标记中断（本地后台线程不能跨进程恢复）；该审计行保留。之后正式刷新 `d6a6acd4-7db2-4032-8ca6-67b91eb49e4f` 已完整发布。
+- 验收：正式全量刷新 PASS（估值、日线、风险、一致预期阶段均完成，最终榜单已发布）；修改后自动化测试未重跑（未执行）；`rankings.py` 语法检查与该文件 `git diff --check` PASS。
+
+## 2026-12-16 东财 PE 兜底核验真实刷新验收
+
+- 场景：BaoStock 熔断冷却期间（黑名单封锁至约次日 01:48）触发手动全量刷新 `d6a6acd4-7db2-4032-8ca6-67b91eb49e4f`，验收 `_verify_with_fallback` 兜底链路在真实限流条件下的行为。
+- 结果：风险阶段 1,107 只全部完成，`risk_errors=0`。分布：966 只走东财兜底，其中 965 只同一信号日 PE_TTM 独立核对通过（`pe=verified`，偏差均在 `max(0.05, 1%)` 内）、1 只（600188 兖矿能源，榜单 PE 13.96）独立值偏差超 1% 判为 `conflict`，进入 `risk_status=risk`；140 只为北交所（92 开头），主路径与东财兜底均不支持其证券状态核验，保持 `unknown`。
+- 边界验证：东财兜底 966 只的证券状态全部为 `unavailable`（不提供 ST/退市/停牌），综合 `risk_status` 均为 `unknown`，`risk_verified_count=0` 如实反映——未把兜底 PE 通过伪造成完整核验通过。冲突检测真实生效（兖矿能源为数值比对判定，非走过场）。
+- 结论：兜底链路在 BaoStock 不可用时正常接管 PE 独立核对，来源独立与硬条件照常执行；证券状态核验仍依赖 BaoStock 主路径恢复。快照 `partial` 的成因与本阶段一致（121 只 PE 分位样本不足 + 覆盖未核验），非兜底引入。
+- 待办：BaoStock 熔断解除后的下一次刷新应走主路径并核验证券状态，届时 `risk_verified_count` 预期显著上升；北交所标的的自动核验范围仍为已知限制。
+
+## 2026-12-16 一致预期并发、K线缓存上限与参数打通
+
+- 背景：代码评审发现三处可优化点：一致预期阶段逐只串行是全扫描最慢环节；`_KLINE_CACHE` 无淘汰上限，全市场扫描（约 5,000 只 × 1,000 根）可累积数 GB 内存；`PARAMETERS` 中 `pe_min_exclusive`/`pe_max_exclusive`/`low_weights`/`history_windows`/`drawdown_windows` 为死键，实现里硬编码同名数值。
+- 一致预期并发：新增 `PARAMETERS["consensus_workers"]=4`，一致预期阶段抽为 `_collect_consensus`，用 `ThreadPoolExecutor` 并发取数，保留取消检查、单只失败隔离与每 50 只进度上报；`ths_consensus.py` 的 `market_get` 补 `min_interval_s=0.2` 与其他 vendor 对齐，防止并发打爆同花顺。
+- K线缓存上限：`kline_collector.py` 新增条数（400）与总根数（200,000，约 106 MB）双上限，`_cache_store` 按写入顺序淘汰最早条目（近似 FIFO），单条超限时保留最新条目；`clear_kline_cache` 与写入共用 `_KLINE_CACHE_GUARD`。`_fetch_all_sources` 的 `want` 不再一律放大到 3000（腾讯自身截 800，放大只影响东财兜底路径的响应体与缓存体积）。
+- 参数打通：`calculate_observation_metrics` 接收 `history_windows`/`drawdown_windows`/`pe_max_exclusive`/`low_weights`，调用点从 `PARAMETERS` 传入；输出键随窗口生成（`low_{window}`/`drawdown_{window}`），改窗口必须同步迁移列，写入会显式报错而非静默沿用旧口径。PE 准入闸改用 `pe_min_exclusive`/`pe_max_exclusive`。默认值全部保持既有口径（0/30、20/40/40、60/250/1000、10/30/90）。
+- 测试：`test_collect_consensus_*`（并发峰值、失败隔离、取消中断）、`test_observation_metrics_*`（参数生效、缺窗口时综合分为 None、默认口径不变）、`test_kline_cache_evicts_*`（条数/根数上限、单条超限保留）共 12 项新增；`test_kline_collector_beijing` 断言随 `want` 语义更新为 `days=1001`。
+- 验证：`pytest tests/test_left_side_strategy.py`（44 passed）、K线相关 5 套（17 passed）、`packages/marketdata/tests`（268 passed）、`tests/test_architecture_boundaries.py` 等 45 passed、`make check` PASS、`tsc -b` PASS、`vitest tests/i18n`（21 passed）。全量后端 1,499 passed，15 个既有失败经 stash 复跑确认与本次改动无关（11 个 AI 用例因本机 SOCKS 代理缺 `socksio`，4 个 `evaluations/risk_filter` 为 `api.py` 既有 `.strip()` bug）。
+- 未执行：真实外部扫描（一致预期并发对同花顺的实际限流表现、缓存淘汰的内存曲线）需授权后由下一次快照刷新验收。

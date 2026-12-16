@@ -120,7 +120,7 @@
 **范围**
 
 - 新增 `valuation_history` datatype、`baostock` vendor、`ValuationPoint` DTO。
-- 左侧 `rankings.py` 接入估值历史，计算信号日前 5 年 PE(TTM) 分位。
+- 左侧 `rankings.py` 接入估值历史，计算信号日前 1 年 PE(TTM) 分位；2026-12-16 用户调整窗口为 1 年、最低样本数为 180，原因见最新执行日志。
 - 快照/榜单 API 返回分位字段；前端左侧页新增“PE 分位”榜与详情展示。
 - 参数版本升级为 `left-side-observation-v2`。
 

@@ -19,6 +19,7 @@
 | [FEAT-002](FEAT-002-market-center-and-stock-detail.md) | macOS 行情中心与个股详情 | validating | 待确认 | [plan](../impls/FEAT-002-market-center-and-stock-detail.plan.md) | 2026-11-12 |
 | [FEAT-003](FEAT-003-left-side-daily-automation.md) | 左侧策略每日自动更新与分析 | in_progress | hengeek | [实施方案](../impls/FEAT-003-left-side-daily-automation.md) | 2026-12-16 |
 | [FEAT-004](FEAT-004-opportunity-stock-analysis.md) | 机会信号单股分析页 | in_progress | hengeek | [实施方案](../impls/FEAT-004-opportunity-stock-analysis.md) | 2026-12-16 |
+| [FEAT-005](FEAT-005-watchlist-baseline-performance.md) | 关注加入时价格与以来涨跌 | in_progress | hengeek | [实施方案](../impls/FEAT-005-watchlist-baseline-performance.md) | 2026-12-16 |
 
 ## 归档
 
