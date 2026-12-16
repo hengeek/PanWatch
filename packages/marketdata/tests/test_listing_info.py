@@ -35,6 +35,7 @@ class _FakeBaostock:
         self.basics = basics or {}
         self.all_stock = all_stock or {}
         self.login_calls = 0
+        self.basic_calls = []
 
     def login(self):
         self.login_calls += 1
@@ -44,6 +45,7 @@ class _FakeBaostock:
         return None
 
     def query_stock_basic(self, code=""):
+        self.basic_calls.append(code)
         rows = self.basics.get(code)
         if rows is None:
             return _Result([])
@@ -54,8 +56,16 @@ class _FakeBaostock:
 
 
 @pytest.fixture(autouse=True)
-def _reset_session():
-    bv._logged_in = False  # shared module global used by the valuation vendor
+def _reset_session(tmp_path, monkeypatch):
+    """Isolate the shared lock/circuit file so local BaoStock state never leaks in."""
+    if bv._PROCESS_LOCK_HANDLE is not None:
+        bv._release_process_lock()
+    monkeypatch.setattr(bv, "_logged_in", False)
+    monkeypatch.setattr(bv, "_PROCESS_LOCK_HANDLE", None)
+    monkeypatch.setattr(bv, "_PROCESS_LOCK_PATH", "")
+    monkeypatch.setattr(bv, "_PROCESS_LOCK_PID", 0)
+    monkeypatch.setattr(bv, "_PROCESS_BUSY_UNTIL", 0.0)
+    monkeypatch.setattr(bv, "_lock_path", lambda config: tmp_path / "baostock.lock")
     yield
     bv._logged_in = False
 
@@ -67,7 +77,7 @@ def _cn(code: str = "600519") -> Symbol:
 def test_listing_info_parses_dates_and_status(monkeypatch):
     fake = _FakeBaostock(
         basics={
-            "sh.600519": [
+            "": [
                 ["sh.600519", "贵州茅台", "2001-08-27", "", "1", "1"],
             ]
         }
@@ -83,13 +93,16 @@ def test_listing_info_parses_dates_and_status(monkeypatch):
     assert rows[0].out_date is None
     assert rows[0].status == "listed"
     assert rows[0].source == "baostock"
+    assert fake.basic_calls == [""]
 
 
 def test_listing_info_marks_delisted_and_skips_beijing(monkeypatch):
     fake = _FakeBaostock(
         basics={
-            "sz.000001": [
+            "": [
+                ["sh.000001", "上证指数", "1991-07-15", "", "2", "1"],
                 ["sz.000001", "平安银行", "1991-04-03", "2026-01-05", "1", "0"],
+                ["sh.600519", "贵州茅台", "2001-08-27", "", "1", "1"],
             ]
         }
     )
@@ -102,6 +115,7 @@ def test_listing_info_marks_delisted_and_skips_beijing(monkeypatch):
     assert [row.symbol for row in rows] == ["000001"]
     assert rows[0].status == "delisted"
     assert rows[0].out_date == "2026-01-05"
+    assert fake.basic_calls == [""]
 
 
 def test_st_symbols_returns_only_risk_warning_names(monkeypatch):

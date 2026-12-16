@@ -67,6 +67,26 @@ def reset_market_data() -> None:
     _md = None
 
 
+def get_baostock_lock_config() -> dict:
+    """Return the shared BaoStock lock/circuit settings used by direct legacy checks."""
+    from src.platform.persistence.database import SessionLocal
+    from src.platform.persistence.models import DataSource
+
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(DataSource)
+            .filter(DataSource.type == "valuation_history", DataSource.provider == "baostock")
+            .first()
+        )
+        return dict((row.config or {}) if row else {})
+    except Exception:
+        logger.debug("Could not read BaoStock lock config; using shared default path", exc_info=True)
+        return {}
+    finally:
+        db.close()
+
+
 def _quote_to_row(q: Quote) -> dict:
     """marketdata.Quote → 旧 orchestrator 同形 dict。"""
     return {

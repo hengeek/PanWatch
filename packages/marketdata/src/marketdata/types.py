@@ -244,7 +244,7 @@ class Fundamentals:
 
 @dataclass
 class ValuationPoint:
-    """个股日频估值历史点(Baostock,CN)。
+    """个股日频估值历史点(Baostock / Eastmoney,CN)。
 
     只承载源侧实际返回的字段;缺失一律 None,不用 0 或推测值填充。
     trade_status 归一为 trading / suspended / unknown。
@@ -259,6 +259,7 @@ class ValuationPoint:
     trade_status: str = "unknown"
     is_st: bool | None = None
     source: str = ""
+    symbol: str = ""
 
 
 @dataclass
@@ -382,6 +383,7 @@ class Response:
     error: str = ""
     vendor: str = ""
     latency_ms: int = 0
+    attempted_vendors: list[str] = field(default_factory=list)
 
     @property
     def is_empty(self) -> bool:

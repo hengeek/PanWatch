@@ -19,11 +19,12 @@ from marketdata.errors import VendorError
 from marketdata.symbol import Market, Symbol
 from marketdata.types import ListingInfo, RiskWarningStock
 from marketdata.vendors.baostock_valuation import (
-    _SESSION_LOCK,
+    BaostockBlockedError,
     _bs_code,
     _ensure_login,
     _is_beijing,
     _logout,
+    baostock_session,
 )
 from marketdata.vendors.base import ListingInfoVendor, RiskWarningVendor
 
@@ -55,19 +56,29 @@ def _row_values(result) -> list[str]:
     return list(result.get_row_data() or [])
 
 
-def _query_listing(bs, symbol: Symbol) -> list[ListingInfo]:
-    result = bs.query_stock_basic(code=_bs_code(symbol))
+def _query_all_listing(bs, requested_codes: dict[str, str]) -> list[ListingInfo]:
+    """Read BaoStock's complete basic-security catalog in one request."""
+    result = bs.query_stock_basic()
     code = str(getattr(result, "error_code", "0"))
     if code != "0":
-        raise VendorError(f"baostock query_stock_basic failed: {getattr(result, 'error_msg', code)}")
+        message = str(getattr(result, "error_msg", code))
+        if code == "10001011" or "黑名单用户" in message:
+            raise BaostockBlockedError(
+                f"baostock query_stock_basic blocked (error_code={code}): {message}", newly_blocked=True
+            )
+        raise VendorError(f"baostock query_stock_basic failed: {message}")
     out: list[ListingInfo] = []
     while result.next():
         row = _row_values(result)
         if len(row) < len(_FIELDS):
             continue
+        full_code = _clean(row[0]).lower()
+        symbol = requested_codes.get(full_code)
+        if not symbol:
+            continue
         out.append(
             ListingInfo(
-                symbol=symbol.code,
+                symbol=symbol,
                 name=_clean(row[1]),
                 ipo_date=_clean(row[2]) or None,
                 out_date=_clean(row[3]) or None,
@@ -94,15 +105,17 @@ class BaostockListingInfoVendor(ListingInfoVendor):
             raise VendorError("baostock is not installed") from exc
 
         out: list[ListingInfo] = []
-        with _SESSION_LOCK:
-            _ensure_login(bs)
-            for symbol in cn_symbols:
-                try:
-                    out.extend(_query_listing(bs, symbol))
-                except VendorError:
-                    _logout(bs)
-                    _ensure_login(bs)
-                    out.extend(_query_listing(bs, symbol))
+        with baostock_session(bs, config):
+            try:
+                requested_codes = {_bs_code(symbol).lower(): symbol.code for symbol in cn_symbols}
+                out = _query_all_listing(bs, requested_codes)
+            except BaostockBlockedError:
+                raise
+            except VendorError:
+                _logout(bs)
+                _ensure_login(bs, config)
+                requested_codes = {_bs_code(symbol).lower(): symbol.code for symbol in cn_symbols}
+                out = _query_all_listing(bs, requested_codes)
         return out
 
 
@@ -111,7 +124,12 @@ def _query_risk_warning(bs, day: date) -> tuple[list[RiskWarningStock], bool]:
     result = bs.query_all_stock(day=day.isoformat())
     code = str(getattr(result, "error_code", "0"))
     if code != "0":
-        raise VendorError(f"baostock query_all_stock failed: {getattr(result, 'error_msg', code)}")
+        message = str(getattr(result, "error_msg", code))
+        if code == "10001011" or "黑名单用户" in message:
+            raise BaostockBlockedError(
+                f"baostock query_all_stock blocked (error_code={code}): {message}", newly_blocked=True
+            )
+        raise VendorError(f"baostock query_all_stock failed: {message}")
     stocks: list[RiskWarningStock] = []
     saw_rows = False
     while result.next():
@@ -153,8 +171,7 @@ class BaostockRiskWarningVendor(RiskWarningVendor):
         except ValueError:
             start = date.today()
 
-        with _SESSION_LOCK:
-            _ensure_login(bs)
+        with baostock_session(bs, config):
             for offset in range(10):
                 day = start - timedelta(days=offset)
                 stocks, saw_rows = _query_risk_warning(bs, day)

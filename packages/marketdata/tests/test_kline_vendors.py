@@ -1,4 +1,5 @@
 import marketdata.vendors.kline as kv
+import pytest
 from marketdata.symbol import Symbol
 from marketdata.types import Bar
 
@@ -16,6 +17,50 @@ def test_eastmoney_kline_parses(monkeypatch):
     monkeypatch.setattr(kv, "market_get", lambda *a, **k: payload)
     out = kv.EastmoneyKlineVendor().fetch([Symbol.parse("600519")], {"days": 60})
     assert len(out) == 2 and out[1].high == 6.0
+
+
+@pytest.mark.parametrize(
+    ("code", "market"),
+    [("600519", "17"), ("000807", "33"), ("920001", "151")],
+)
+def test_ths_a_share_kline_parses_adjusted_daily_bars(monkeypatch, code, market):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from marketdata.vendors import ths_kline
+
+    timestamp = int(datetime(2026, 12, 15, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp() * 1000)
+    captured = {}
+
+    def fake_post(url, **kwargs):
+        captured.update(url=url, **kwargs)
+        return {
+            "status_code": 0,
+            "data": {
+                "quote_data": [{
+                    "market": market,
+                    "code": code,
+                    "data_fields": ["1", "7", "8", "9", "11", "13", "19"],
+                    "value": [[timestamp, 7.1, 7.5, 7.0, 7.3, 12345, 90000]],
+                }]
+            },
+        }
+
+    monkeypatch.setattr(ths_kline, "market_post", fake_post)
+    out = ths_kline.ThsKlineVendor().fetch([Symbol.parse(code, "CN")], {"days": 1001})
+    assert len(out) == 1
+    assert out[0].date == "2026-12-15" and out[0].close == 7.3 and out[0].volume == 12345
+    assert captured["json_body"]["adjust_type"] == "forward"
+    assert captured["json_body"]["code_list"] == [{"codes": [code], "market": market}]
+    assert captured["json_body"]["begin_time"] > 0
+
+
+def test_ths_kline_skips_unsupported_and_non_cn_symbols(monkeypatch):
+    from marketdata.vendors import ths_kline
+
+    monkeypatch.setattr(ths_kline, "market_post", lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected call")))
+    assert ths_kline.ThsKlineVendor().fetch([Symbol.parse("500001", "CN")], {}) == []
+    assert ths_kline.ThsKlineVendor().fetch([Symbol.parse("AAPL", "US")], {}) == []
 
 
 def test_stooq_kline_parses(monkeypatch):

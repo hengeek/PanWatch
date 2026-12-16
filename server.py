@@ -345,6 +345,14 @@ def seed_agents():
 
 # 预置数据源种子(供 seed_data_sources / reconcile_data_sources 复用)。
 # 只增不删的 upsert 目标;删孤儿的对账逻辑见 reconcile_data_sources。
+BAOSTOCK_LOCK_CONFIG = {
+    "lock_path": str(get_data_dir() / "marketdata-cache" / "baostock-valuation.lock"),
+    "lock_timeout_seconds": 1.0,
+    "busy_cooldown_seconds": 60.0,
+    "block_cooldown_hours": 6.0,
+    "max_block_cooldown_hours": 168.0,
+}
+
 DATA_SOURCE_SEEDS: list[dict] = [
         # 新闻类数据源
         {
@@ -390,6 +398,16 @@ DATA_SOURCE_SEEDS: list[dict] = [
             "priority": 0,
             "supports_batch": False,
             "test_symbols": list(DEFAULT_TEST_SYMBOLS),
+        },
+        {
+            "name": "同花顺 A 股 K 线",
+            "type": "kline",
+            "provider": "ths",
+            "config": {"description": "同花顺前复权日线，覆盖沪市、深市与北交所；作为腾讯日线备用源。"},
+            "enabled": True,
+            "priority": 1,
+            "supports_batch": False,
+            "test_symbols": ["920001"],
         },
         {
             "name": "东方财富 K线",
@@ -585,11 +603,24 @@ DATA_SOURCE_SEEDS: list[dict] = [
             "type": "valuation_history",
             "provider": "baostock",
             "config": {
-                "description": "Baostock 日频 PE/PB/PS/PCF 历史(CN,免 key;不支持北交所)。"
+                "description": "BaoStock 日频估值历史；单会话跨线程/进程互斥，黑名单后熔断冷却。",
+                **BAOSTOCK_LOCK_CONFIG,
             },
             "enabled": True,
             "priority": 0,
-            "supports_batch": False,
+            "supports_batch": True,
+            "test_symbols": list(DEFAULT_TEST_SYMBOLS),
+        },
+        {
+            "name": "东方财富估值历史",
+            "type": "valuation_history",
+            "provider": "eastmoney",
+            "config": {
+                "description": "东方财富公开估值分析接口，提供 PE_TTM/PB/PS/PCF 日频历史，作为 BaoStock 备用源。"
+            },
+            "enabled": True,
+            "priority": 5,
+            "supports_batch": True,
             "test_symbols": list(DEFAULT_TEST_SYMBOLS),
         },
         # 上市/退市与股票池过滤（Baostock；ST 名单由名称规则识别）
@@ -598,7 +629,8 @@ DATA_SOURCE_SEEDS: list[dict] = [
             "type": "listing_info",
             "provider": "baostock",
             "config": {
-                "description": "Baostock 上市/退市日期与状态(CN,免 key;不支持北交所)。"
+                "description": "BaoStock 上市/退市日期与状态(CN,免 key;不支持北交所)。",
+                **BAOSTOCK_LOCK_CONFIG,
             },
             "enabled": True,
             "priority": 0,
@@ -610,7 +642,8 @@ DATA_SOURCE_SEEDS: list[dict] = [
             "type": "st_symbols",
             "provider": "baostock",
             "config": {
-                "description": "按最近交易日全市场简称识别 ST/*ST/退市整理(CN,免 key;北交所不覆盖)。"
+                "description": "按最近交易日全市场简称识别 ST/*ST/退市整理(CN,免 key;北交所不覆盖)。",
+                **BAOSTOCK_LOCK_CONFIG,
             },
             "enabled": True,
             "priority": 0,
@@ -803,6 +836,23 @@ def seed_data_sources(db=None, *, reset_test_symbols: bool = False) -> list[dict
                     "max_package_bytes",
                 ):
                     if not config.get(key) and defaults.get(key):
+                        config[key] = defaults[key]
+                        changed = True
+                if changed:
+                    existing.config = config
+            if source_data.get("provider") == "baostock":
+                # BaoStock 所有数据类型共用同一进程锁/冷却状态；只补缺省值。
+                config = dict(existing.config or {})
+                defaults = BAOSTOCK_LOCK_CONFIG
+                changed = False
+                for key in (
+                    "lock_path",
+                    "lock_timeout_seconds",
+                    "busy_cooldown_seconds",
+                    "block_cooldown_hours",
+                    "max_block_cooldown_hours",
+                ):
+                    if config.get(key) in (None, "") and defaults.get(key) not in (None, ""):
                         config[key] = defaults[key]
                         changed = True
                 if changed:

@@ -8,6 +8,7 @@ import os
 import time
 import logging
 import concurrent.futures
+import re
 import threading
 from pathlib import Path
 
@@ -78,6 +79,12 @@ EASTMONEY_ETF_PARAMS = {
 
 _AKSHARE_LOCK = threading.Lock()
 _AKSHARE_FUTURE = None
+_ACTIVE_CN_CATALOG_LOCK = threading.Lock()
+_ACTIVE_CN_CATALOG_CACHE: tuple[float, frozenset[str]] | None = None
+_ACTIVE_CN_CATALOG_TTL = 6 * 60 * 60
+_ACTIVE_CN_CATALOG_TIMEOUT_SECONDS = 30
+_MIN_ACTIVE_CN_CATALOG_SIZE = 4500
+_CN_A_SHARE_CODE = re.compile(r"^(?:00|30|60|68|4|8|92)\d{4}$")
 
 
 def _akshare_fallback():
@@ -310,6 +317,38 @@ def _fetch_from_akshare() -> list[dict]:
             "market": "CN",
         })
     return stocks
+
+
+def get_current_active_a_share_symbols() -> frozenset[str] | None:
+    """Return a validated, current A-share directory, or None when unavailable.
+
+    This deliberately bypasses the stock-list disk cache: failed catalog refreshes
+    may retain stale symbols there. The active directory is only a membership
+    fallback; it does not provide IPO/delisting dates or historical membership.
+    """
+    global _ACTIVE_CN_CATALOG_CACHE
+    now = time.monotonic()
+    with _ACTIVE_CN_CATALOG_LOCK:
+        cached = _ACTIVE_CN_CATALOG_CACHE
+        if cached and now - cached[0] < _ACTIVE_CN_CATALOG_TTL:
+            return cached[1]
+        try:
+            rows = _akshare_fallback().result(timeout=_ACTIVE_CN_CATALOG_TIMEOUT_SECONDS)
+            symbols = frozenset(
+                str(item.get("symbol") or "").strip()
+                for item in rows
+                if item.get("market") == "CN"
+                and _CN_A_SHARE_CODE.fullmatch(str(item.get("symbol") or "").strip())
+            )
+            if len(symbols) < _MIN_ACTIVE_CN_CATALOG_SIZE:
+                raise ValueError(f"active A-share catalog too small: {len(symbols)}")
+            if not rows or len(symbols) / len(rows) < 0.90:
+                raise ValueError("active A-share catalog has too many invalid rows")
+            _ACTIVE_CN_CATALOG_CACHE = (time.monotonic(), symbols)
+            return symbols
+        except Exception as exc:
+            logger.warning("当前 A 股目录兜底不可用 (%s): %s", type(exc).__name__, exc)
+            return None
 
 
 def _fetch_etf_from_eastmoney() -> list[dict]:

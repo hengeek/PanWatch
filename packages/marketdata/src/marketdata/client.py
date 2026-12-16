@@ -432,19 +432,97 @@ class MarketData:
         默认区间为截至今天(含)的 5 年;调用方应显式传入点时区间。
         返回空列表表示源无数据或不可用,调用方必须区分“缺失”和“低估值”。
         """
+        return self.valuation_history_response(
+            symbol,
+            market=market,
+            start_date=start_date,
+            end_date=end_date,
+        ).data or []
+
+    def valuation_history_response(
+        self,
+        symbol: str,
+        *,
+        market: str = "CN",
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> Response:
+        """Return one symbol's valuation history with provider error details."""
+        return self.valuation_histories_response(
+            [symbol],
+            market=market,
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+    def valuation_histories_response(
+        self,
+        symbols: list[str] | tuple[str, ...],
+        *,
+        market: str = "CN",
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> Response:
+        """Fetch a bounded group of symbol histories and retry missing symbols individually.
+
+        The group request lets Eastmoney return several stocks in one response. An
+        individual retry for symbols absent from a partially populated response gives
+        the normal provider chain a chance to fill only those gaps.
+        """
         end = str(end_date or date.today().isoformat())
         try:
             start = str(start_date or (date.fromisoformat(end) - timedelta(days=365 * 5)).isoformat())
         except ValueError:
             start = str(date.today() - timedelta(days=365 * 5))
             end = date.today().isoformat()
+        normalized = list(dict.fromkeys(
+            raw.code if isinstance(raw, Symbol) else Symbol.parse(raw, market).code
+            for raw in symbols
+        ))
+        if not normalized:
+            return Response(ok=True, data=[], vendor="")
         req = Request(
-            symbols=(symbol,),
+            symbols=tuple(normalized),
             market=market,
             extra=(("start_date", start), ("end_date", end)),
         )
-        resp = self._valuation_history_engine.fetch(req)
-        return resp.data or []
+        response = self._valuation_history_engine.fetch(req)
+        points = list(response.data or [])
+        if not response.ok or len(normalized) == 1:
+            return response
+
+        found = {str(getattr(point, "symbol", "") or "") for point in points}
+        missing = [symbol for symbol in normalized if symbol not in found]
+        extra_vendors: set[str] = set()
+        attempted_vendors = list(response.attempted_vendors or [])
+        latency_ms = int(response.latency_ms or 0)
+        for symbol in missing:
+            single = Request(
+                symbols=(symbol,),
+                market=market,
+                extra=(("start_date", start), ("end_date", end)),
+            )
+            fallback = self._valuation_history_engine.fetch(single)
+            latency_ms += int(fallback.latency_ms or 0)
+            for attempted in fallback.attempted_vendors or []:
+                if attempted not in attempted_vendors:
+                    attempted_vendors.append(attempted)
+            if fallback.data:
+                points.extend(fallback.data)
+                if fallback.vendor:
+                    extra_vendors.add(fallback.vendor)
+
+        vendors = {str(response.vendor or ""), *extra_vendors} - {""}
+        vendor = next(iter(vendors)) if len(vendors) == 1 else ("mixed" if vendors else "")
+        points.sort(key=lambda point: (str(getattr(point, "symbol", "")), str(getattr(point, "date", ""))))
+        return Response(
+            ok=bool(points),
+            data=points or None,
+            error=response.error,
+            vendor=vendor,
+            latency_ms=latency_ms,
+            attempted_vendors=attempted_vendors,
+        )
 
     def consensus(self, symbol: str, *, market: str = "CN") -> list[ConsensusForecast]:
         """单只标的的机构一致预期(按财年升序)。缺失时返回 []。"""

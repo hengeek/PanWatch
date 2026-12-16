@@ -19,6 +19,7 @@ from marketdata.vendors.baostock_valuation import BaostockValuationVendor
 from marketdata.vendors.capital_flow import EastmoneyCapitalFlowVendor, SinaCapitalFlowVendor
 from marketdata.vendors.eastmoney import EastmoneyQuoteVendor
 from marketdata.vendors.eastmoney_corporate_events import EastmoneyCorporateEventsVendor
+from marketdata.vendors.eastmoney_valuation import EastmoneyValuationHistoryVendor
 from marketdata.vendors.events import EventsVendor
 from marketdata.vendors.fundamentals import EastmoneyFundamentalsVendor, TencentFundamentalsVendor
 from marketdata.vendors.flash_news import (
@@ -49,6 +50,7 @@ from marketdata.vendors.tencent import TencentQuoteVendor
 from marketdata.vendors.sw_industry_history import SwIndustryHistoryVendor
 from marketdata.vendors.tdx_market_daily import TdxMarketDailyVendor
 from marketdata.vendors.ths_consensus import ThsConsensusVendor
+from marketdata.vendors.ths_kline import ThsKlineVendor
 from marketdata.vendors.yfinance import YFinanceQuoteVendor
 
 # 各数据类型 → {vendor name: vendor 类}。注意:vendor 的 import 本身是廉价的
@@ -64,6 +66,7 @@ VENDOR_CLASSES_BY_TYPE: dict[str, dict[str, type]] = {
         "tencent": TencentKlineVendor,
         "stooq": StooqKlineVendor,
         "eastmoney": EastmoneyKlineVendor,
+        "ths": ThsKlineVendor,
         "yahoo": YahooKlineVendor,
     },
     "capital_flow": {
@@ -82,6 +85,7 @@ VENDOR_CLASSES_BY_TYPE: dict[str, dict[str, type]] = {
     },
     "valuation_history": {
         "baostock": BaostockValuationVendor,
+        "eastmoney": EastmoneyValuationHistoryVendor,
     },
     "listing_info": {
         "baostock": BaostockListingInfoVendor,

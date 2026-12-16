@@ -238,3 +238,77 @@ def market_get(
         logger.warning(f"{label} 获取失败{sym}: {last_err}{source_suffix()}")
         record_error(f"{label}{sym}: {type(last_err).__name__}: {last_err}")
     return None
+
+
+def market_post(
+    url: str,
+    *,
+    host_key: str,
+    json_body: Any,
+    params: dict | None = None,
+    headers: dict | None = None,
+    min_interval_s: float = 0.0,
+    timeout: float = 10.0,
+    retries: int = 1,
+    total_timeout: float = 20.0,
+    backoff: float = 0.4,
+    jitter: float = 0.25,
+    parse: str = "json",
+    encoding: str | None = None,
+    symbol: str = "",
+    log_label: str = "",
+    trust_env: bool = True,
+    follow_redirects: bool = True,
+    verify: bool = True,
+    proxy: str | None = None,
+) -> Any | None:
+    """JSON POST with the same proxy, host throttle, retry, and error reporting as ``market_get``."""
+    last_err: Any = None
+    deadline = time.monotonic() + max(0.0, total_timeout)
+    for attempt in range(max(1, retries + 1)):
+        if time.monotonic() >= deadline:
+            last_err = TimeoutError("market-data retry budget exhausted")
+            break
+        try:
+            throttle(host_key, min_interval_s, deadline=deadline)
+        except TimeoutError as exc:
+            last_err = exc
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            last_err = TimeoutError("market-data retry budget exhausted")
+            break
+        try:
+            with httpx.Client(
+                follow_redirects=follow_redirects,
+                timeout=min(timeout, remaining),
+                headers=headers,
+                trust_env=trust_env,
+                verify=verify,
+                **({"proxy": proxy} if proxy else {}),
+            ) as client:
+                resp = client.post(url, params=params, json=json_body)
+                resp.raise_for_status()
+                if parse == "json":
+                    return resp.json()
+                if parse == "content":
+                    return resp.content
+                if encoding:
+                    return resp.content.decode(encoding, errors="ignore")
+                return resp.text
+        except Exception as exc:  # noqa: BLE001 - provider failures return None and are logged
+            last_err = exc
+        if attempt < retries:
+            delay = min(
+                backoff * (attempt + 1) + random.uniform(0, jitter),
+                max(0.0, deadline - time.monotonic()),
+            )
+            if delay > 0:
+                time.sleep(delay)
+
+    if last_err is not None:
+        label = log_label or host_key
+        sym = f" symbol={symbol}" if symbol else ""
+        logger.warning(f"{label} 获取失败{sym}: {last_err}{source_suffix()}")
+        record_error(f"{label}{sym}: {type(last_err).__name__}: {last_err}")
+    return None

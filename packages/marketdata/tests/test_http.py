@@ -4,12 +4,15 @@ import marketdata.http as mh
 
 
 class _FakeResp:
-    def __init__(self, text="", content=b"", status=200):
-        self.text, self.content, self._status = text, content, status
+    def __init__(self, text="", content=b"", status=200, json_data=None):
+        self.text, self.content, self._status, self._json_data = text, content, status, json_data
 
     def raise_for_status(self):
         if self._status >= 400:
             raise httpx.HTTPError("bad status")
+
+    def json(self):
+        return self._json_data
 
 
 class _OkClient:
@@ -38,9 +41,25 @@ class _CapturingClient(_OkClient):
         _CapturingClient.captured_kwargs = kw
 
 
+class _PostClient(_OkClient):
+    captured: dict = {}
+
+    def post(self, url, params=None, json=None):
+        _PostClient.captured = {"url": url, "params": params, "json": json}
+        return _FakeResp(json_data={"ok": True})
+
+
 def test_market_get_returns_text(monkeypatch):
     monkeypatch.setattr(mh.httpx, "Client", _OkClient)
     assert mh.market_get("http://x", host_key="t4a", retries=0) == "hello"
+
+
+def test_market_post_sends_json_and_returns_payload(monkeypatch):
+    monkeypatch.setattr(mh.httpx, "Client", _PostClient)
+    body = {"code_list": [{"codes": ["920001"], "market": "151"}]}
+    result = mh.market_post("http://x", host_key="t4m", json_body=body, retries=0)
+    assert result == {"ok": True}
+    assert _PostClient.captured == {"url": "http://x", "params": None, "json": body}
 
 
 def test_market_get_returns_none_on_failure(monkeypatch):

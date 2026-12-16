@@ -43,6 +43,8 @@ class Engine:
 
         last_err = ""
         best: Response | None = None
+        attempted_vendors: list[str] = []
+        provider_errors: list[str] = []
         for src in sources:
             if not src.enabled:
                 continue
@@ -52,6 +54,7 @@ class Engine:
             if vendor.supports_markets and market not in vendor.supports_markets:
                 continue
 
+            attempted_vendors.append(src.vendor)
             t0 = time.monotonic()
             try:
                 call_config = {**(src.config or {}), "days": req.limit, **dict(req.extra)}
@@ -61,15 +64,25 @@ class Engine:
                 self.metrics.record(vendor=src.vendor, datatype=self.datatype, market=market,
                                     ok=False, count=0, latency_ms=latency, error=str(e))
                 last_err = str(e)
-                logger.warning(f"[marketdata/{self.datatype}] vendor={src.vendor} raised: {e}")
-                record_error(f"{src.vendor}: {type(e).__name__}: {e}")
+                provider_errors.append(f"{src.vendor}: {type(e).__name__}: {e}")
+                if getattr(e, "circuit_open", False):
+                    logger.debug(f"[marketdata/{self.datatype}] vendor={src.vendor} skipped: {e}")
+                else:
+                    logger.warning(f"[marketdata/{self.datatype}] vendor={src.vendor} raised: {e}")
+                    record_error(f"{src.vendor}: {type(e).__name__}: {e}")
                 continue
 
             latency = int((time.monotonic() - t0) * 1000)
             if data:
                 self.metrics.record(vendor=src.vendor, datatype=self.datatype, market=market,
                                     ok=True, count=len(data), latency_ms=latency)
-                resp = Response(ok=True, data=data, vendor=src.vendor, latency_ms=latency)
+                resp = Response(
+                    ok=True,
+                    data=data,
+                    vendor=src.vendor,
+                    latency_ms=latency,
+                    attempted_vendors=list(attempted_vendors),
+                )
                 if len(data) >= min_count:
                     ttl = cache_ttl_sec if cache_ttl_sec is not None else self.default_ttl
                     self.cache.set(key, resp, ttl_sec=ttl)
@@ -83,7 +96,13 @@ class Engine:
                 last_err = "empty"
 
         if best is not None:
+            best.attempted_vendors = list(attempted_vendors)
             ttl = cache_ttl_sec if cache_ttl_sec is not None else self.default_ttl
             self.cache.set(key, best, ttl_sec=ttl)
             return best
-        return Response(ok=False, data=None, error=last_err or "no enabled provider")
+        return Response(
+            ok=False,
+            data=None,
+            error="; ".join(provider_errors) or last_err or "no enabled provider",
+            attempted_vendors=list(attempted_vendors),
+        )
