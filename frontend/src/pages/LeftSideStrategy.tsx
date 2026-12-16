@@ -59,7 +59,6 @@ export default function LeftSideStrategyPage() {
   const [loadingRows, setLoadingRows] = useState(false)
   const [statusError, setStatusError] = useState('')
   const [rowsError, setRowsError] = useState('')
-  const [selectedCandidate, setSelectedCandidate] = useState<LeftSideRankingItem | null>(null)
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -98,7 +97,6 @@ export default function LeftSideStrategyPage() {
         setItems(result.items || [])
         setTotal(result.total || 0)
         setRiskExclusions(result.risk_exclusions || [])
-        setSelectedCandidate(current => current ? (result.items || []).find(item => item.symbol === current.symbol) || null : null)
       })
       .catch(error => {
         if (!active) return
@@ -107,8 +105,6 @@ export default function LeftSideStrategyPage() {
       .finally(() => { if (active) setLoadingRows(false) })
     return () => { active = false }
   }, [board, offset, snapshotId, tr])
-
-  useEffect(() => { setSelectedCandidate(null) }, [snapshotId])
 
   const current = status?.current || null
   const isRunning = current?.status === 'queued' || current?.status === 'running'
@@ -230,11 +226,11 @@ export default function LeftSideStrategyPage() {
         <>
         <section className="grid grid-cols-2 gap-3 xl:grid-cols-5">
           {[
-            { label: tr('universe'), value: activeSnapshot.universe_total, icon: Database, detail: `${activeSnapshot.excluded_st_count} ${tr('stExcluded')} · ${activeSnapshot.excluded_new_listing_count} ${tr('newListingExcluded')}` },
+            { label: tr('universe'), value: activeSnapshot.universe_total, icon: Database, detail: `${activeSnapshot.excluded_st_count} ${tr('stExcluded')} · ${activeSnapshot.excluded_delisted_count} ${tr('delistedExcluded')} · ${activeSnapshot.excluded_inactive_catalog_count} ${tr('inactiveCatalogExcluded')} · ${activeSnapshot.excluded_new_listing_count} ${tr('newListingExcluded')}` },
             { label: tr('pePassed'), value: activeSnapshot.pe_passed, icon: CheckCircle2, detail: `${activeSnapshot.fundamentals_checked} ${tr('fundamentals_checked')}` },
             { label: tr('pePercentilePassed'), value: activeSnapshot.pe_percentile_passed, icon: LineChart, detail: `${activeSnapshot.valuation_checked} ${tr('valuation_checked')}` },
             { label: tr('historyReady'), value: activeSnapshot.history_passed, icon: LineChart, detail: `${activeSnapshot.history_checked} ${tr('history_checked')}` },
-            { label: tr('riskPending'), value: activeSnapshot.risk_pending_count, icon: ShieldAlert, detail: activeSnapshot.status === 'partial' ? tr('status.partial') : tr('pending') },
+            { label: tr('riskPending'), value: activeSnapshot.risk_pending_count, icon: ShieldAlert, detail: tr('riskVerifiedDetail', { verified: activeSnapshot.risk_verified_count || 0, checked: activeSnapshot.risk_checked_count || 0, errors: activeSnapshot.risk_errors || 0 }) },
           ].map(({ label, value, icon: Icon, detail }) => (
             <div key={label} className="card min-h-[116px] p-4 sm:p-5">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -248,7 +244,7 @@ export default function LeftSideStrategyPage() {
           ))}
         </section>
         <div className="text-[10px] leading-4 text-muted-foreground">{tr('universeStatus', { observedAt: activeSnapshot.universe_observed_at || '—', age: activeSnapshot.universe_age_seconds == null ? '—' : Math.floor(activeSnapshot.universe_age_seconds / 3600), source: activeSnapshot.universe_source || '—', coverage: activeSnapshot.coverage_status || 'unverified' })}</div>
-        <div className="text-[10px] leading-4 text-muted-foreground">{tr('universeFilterStatus', { stSource: activeSnapshot.universe_filter_source || '—', stObserved: activeSnapshot.universe_filter_observed_at || '—', stCount: activeSnapshot.excluded_st_count || 0, days: activeSnapshot.min_listing_days || 0, newCount: activeSnapshot.excluded_new_listing_count || 0, listingSource: activeSnapshot.listing_filter_source || '—' })}</div>
+        <div className="text-[10px] leading-4 text-muted-foreground">{tr('universeFilterStatus', { stSource: activeSnapshot.universe_filter_source || '—', stObserved: activeSnapshot.universe_filter_observed_at || '—', stCount: activeSnapshot.excluded_st_count || 0, days: activeSnapshot.min_listing_days || 0, newCount: activeSnapshot.excluded_new_listing_count || 0, delistedCount: activeSnapshot.excluded_delisted_count || 0, inactiveCatalogCount: activeSnapshot.excluded_inactive_catalog_count || 0, listingSource: activeSnapshot.listing_filter_source || '—' })}</div>
         <div className="text-[10px] leading-4 text-muted-foreground">{tr('valuationStatus', { source: String(activeSnapshot.valuation_coverage?.source || '—'), window: String(activeSnapshot.valuation_coverage?.window_years || '—'), checked: activeSnapshot.valuation_checked, errors: activeSnapshot.valuation_errors, rejected: String(activeSnapshot.valuation_coverage?.rejected ?? 0), missing: activeSnapshot.pe_percentile_missing })}</div>
         <div className="text-[10px] leading-4 text-muted-foreground">{tr('consensusStatus', { checked: activeSnapshot.consensus_checked, errors: activeSnapshot.consensus_errors })}</div>
         </>
@@ -376,7 +372,7 @@ export default function LeftSideStrategyPage() {
                       {board === 'low_composite' && <td className="px-4 py-3.5 text-right font-mono font-semibold text-primary">{fmt(item.low_composite)}</td>}
                       {isDrawdown && <td className="px-4 py-3.5 text-right font-mono font-semibold">{fmt(drawdownValue)}%</td>}
                       <td className="px-4 py-3.5 font-mono text-[10px] text-muted-foreground">{item.sample_start} — {item.sample_end}</td>
-                      <td className="px-4 py-3.5"><span className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-1 text-[10px] text-amber-700 dark:text-amber-300"><Clock3 className="h-3 w-3" />{tr('pending')}</span></td>
+                      <RiskBadge item={item} tr={tr} />
                     </tr>
                   )
                 })}
@@ -401,9 +397,6 @@ export default function LeftSideStrategyPage() {
         snapshotId={snapshotId}
         snapshot={selectedSnapshot}
         candidates={items}
-        selectedCandidate={selectedCandidate}
-        onSelectCandidate={setSelectedCandidate}
-        onRefresh={refreshStatus}
       />
 
       <footer className="grid gap-3 text-[11px] leading-5 text-muted-foreground lg:grid-cols-2">
@@ -411,5 +404,31 @@ export default function LeftSideStrategyPage() {
         <div className="flex gap-2 rounded-xl border border-border/50 bg-card/60 px-4 py-3"><ArrowDownRight className="mt-0.5 h-3.5 w-3.5 shrink-0" />{tr('source')}</div>
       </footer>
     </div>
+  )
+}
+
+function RiskBadge({ item, tr }: { item: LeftSideRankingItem; tr: (key: string, options?: Record<string, unknown>) => string }) {
+  const status = item.risk_status || 'pending'
+  const config = {
+    verified: { icon: CheckCircle2, className: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300', label: tr('riskStatuses.verified') },
+    risk: { icon: AlertTriangle, className: 'bg-destructive/10 text-destructive', label: tr('riskStatuses.risk') },
+    unknown: { icon: Clock3, className: 'bg-amber-500/10 text-amber-700 dark:text-amber-300', label: tr('riskStatuses.unknown') },
+    pending: { icon: Clock3, className: 'bg-amber-500/10 text-amber-700 dark:text-amber-300', label: tr('riskStatuses.pending') },
+  }[status] || { icon: Clock3, className: 'bg-amber-500/10 text-amber-700 dark:text-amber-300', label: status }
+  const Icon = config.icon
+  const checks = Array.isArray(item.risk_checks) ? item.risk_checks : []
+  const riskCheckNames: Record<string, string> = { pe: tr('riskCheckNames.pe'), security: tr('riskCheckNames.security'), trading: tr('riskCheckNames.trading'), provider: tr('riskCheckNames.provider') }
+  const riskStatusNames: Record<string, string> = { verified: tr('riskStatuses.verified'), normal: tr('riskStatuses.verified'), trading: tr('riskStatuses.verified'), conflict: tr('riskStatuses.risk'), st: tr('riskStatuses.risk'), suspended: tr('riskStatuses.risk'), unavailable: tr('riskStatuses.unknown'), unknown: tr('riskStatuses.unknown') }
+  const title = [
+    `${tr('riskSource')}: ${item.risk_source || '—'}`,
+    `${tr('riskCheckedAt')}: ${item.risk_checked_at ? item.risk_checked_at.replace('T', ' ').slice(0, 16) : '—'}`,
+    ...checks.map(check => `${riskCheckNames[check.key] || check.key} · ${riskStatusNames[check.status] || check.status} · ${check.message}`),
+  ].join('\n')
+  return (
+    <td className="px-4 py-3.5">
+      <span className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] ${config.className}`} title={title}>
+        <Icon className="h-3 w-3" />{config.label}
+      </span>
+    </td>
   )
 }

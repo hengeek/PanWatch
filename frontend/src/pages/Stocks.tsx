@@ -1,7 +1,7 @@
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Plus, Trash2, Pencil, Search, X, TrendingUp, Bot, Play, RefreshCw, Wallet, PiggyBank, ArrowUpRight, ArrowDownRight, Building2, ChevronDown, ChevronRight, Cpu, Bell, Clock, Newspaper, ExternalLink, BarChart3, Brain, FolderKanban } from 'lucide-react'
+import { Plus, Trash2, Pencil, Search, X, TrendingUp, Bot, Play, RefreshCw, Wallet, PiggyBank, ArrowUpRight, ArrowDownRight, ArrowUpDown, Building2, ChevronDown, ChevronUp, ChevronRight, Cpu, Bell, Clock, Newspaper, ExternalLink, BarChart3, Brain, FolderKanban } from 'lucide-react'
 import { fetchAPI, stocksApi, type AIService, type NotifyChannel } from '@panwatch/api'
 import { klinesApi } from '@panwatch/api/klines'
 import { useLocalStorage } from '@/lib/utils'
@@ -167,6 +167,8 @@ export default function StocksPage() {
   const [positionForm, setPositionForm] = useState<PositionForm>({ account_id: 0, stock_id: 0, cost_price: '', quantity: '', invested_amount: '', trading_style: '', stock_symbol: '', stock_name: '', stock_market: 'CN', stock_asset_type: 'stock' })
   const [editPositionId, setEditPositionId] = useState<number | null>(null)
   const [positionDialogAccountId, setPositionDialogAccountId] = useState<number | null>(null)
+  const [positionDialogAccountOptions, setPositionDialogAccountOptions] = useState<Account[]>([])
+  const [allowPositionAccountSelection, setAllowPositionAccountSelection] = useState(false)
   const [positionSearchQuery, setPositionSearchQuery] = useState('')
   const [positionSearchMarket, setPositionSearchMarket] = useState('')  // 搜索市场筛选
   const [positionSearchResults, setPositionSearchResults] = useState<SearchResult[]>([])
@@ -196,6 +198,7 @@ export default function StocksPage() {
 
   // Stock list filter
   const [stockListFilter, setStockListFilter] = useState('')  // '' = 全部, 'CN' = A股, 'HK' = 港股, 'US' = 美股
+  const [watchlistSort, setWatchlistSort] = useState<'default' | 'ascending' | 'descending'>('default')
   const viewTab = tour?.active && ['stock', 'quote', 'analysis'].includes(tour.step || '') ? 'watchlist' : savedViewTab
   useEffect(() => {
     if (!tour?.active || !['stock', 'quote', 'analysis'].includes(tour.step || '')) return
@@ -206,10 +209,8 @@ export default function StocksPage() {
   // Remove watchlist modal
   const [removeWatchStock, setRemoveWatchStock] = useState<Stock | null>(null)
   const [removingWatchStock, setRemovingWatchStock] = useState(false)
-  const [draggingWatchStockId, setDraggingWatchStockId] = useState<number | null>(null)
   const [draggingPositionId, setDraggingPositionId] = useState<number | null>(null)
   const [draggingPositionAccountId, setDraggingPositionAccountId] = useState<number | null>(null)
-  const watchDragSnapshotRef = useRef<Stock[] | null>(null)
   const positionDragSnapshotRef = useRef<PortfolioSummary | null>(null)
 
   const { toast } = useToast()
@@ -223,34 +224,6 @@ export default function StocksPage() {
     next.splice(toIdx, 0, moved)
     return next
   }
-
-  const persistWatchlistOrder = useCallback(async (ordered: Stock[]) => {
-    const payload = ordered.map((s, idx) => ({ id: s.id, sort_order: idx + 1 }))
-    await fetchAPI('/stocks/reorder', {
-      method: 'PUT',
-      body: JSON.stringify({ items: payload }),
-    })
-  }, [])
-
-  const previewWatchlistReorder = useCallback((fromId: number, toId: number) => {
-    if (fromId === toId) return
-    setStocks(prev => {
-      const ordered = [...prev].sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0) || a.id - b.id)
-      const moved = moveById(ordered, fromId, toId)
-      return moved.map((s, idx) => ({ ...s, sort_order: idx + 1 }))
-    })
-  }, [])
-
-  const commitWatchlistReorder = useCallback(async () => {
-    const current = stocks
-    if (!current || current.length === 0) return
-    try {
-      await persistWatchlistOrder(current)
-    } catch (e) {
-      if (watchDragSnapshotRef.current) setStocks(watchDragSnapshotRef.current)
-      toast(e instanceof Error ? e.message : stockT('stocksPage.messages.saveWatchOrderFailed'), 'error')
-    }
-  }, [persistWatchlistOrder, stocks, toast])
 
   const persistPositionOrder = useCallback(async (ordered: Position[]) => {
     const payload = ordered.map((p, idx) => ({ id: p.id, sort_order: idx + 1 }))
@@ -759,6 +732,15 @@ export default function StocksPage() {
   }, [])
 
   // ========== Stock handlers ==========
+  const isStockInWatchlist = (symbol: string, market: string) => {
+    const normalizedSymbol = symbol.trim().toUpperCase()
+    const normalizedMarket = market.trim().toUpperCase()
+    return stocks.some(stock =>
+      stock.symbol.trim().toUpperCase() === normalizedSymbol &&
+      stock.market.trim().toUpperCase() === normalizedMarket
+    )
+  }
+
   const doSearch = async (q: string, market: string = searchMarket) => {
     if (q.length < 1) { setSearchResults([]); setShowDropdown(false); return }
     setSearching(true)
@@ -805,8 +787,19 @@ export default function StocksPage() {
     setShowDropdown(false)
   }
 
+  const openStockAddDialog = () => {
+    setStockForm(emptyStockForm)
+    setSearchQuery('')
+    setSearchMarket('')
+    setShowStockForm(true)
+  }
+
   const handleStockSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (isStockInWatchlist(stockForm.symbol, stockForm.market)) {
+      toast(stockT('stocksPage.messages.stockAlreadyInWatchlist'), 'error')
+      return
+    }
     try {
       const created = await stocksApi.create(stockForm)
       const item = { symbol: created.symbol, market: created.market }
@@ -826,6 +819,11 @@ export default function StocksPage() {
   const hasAnyPositionForStockId = (id: number): boolean => {
     return (portfolio?.accounts || []).some(acc => (acc.positions || []).some(p => p.stock_id === id))
   }
+
+  const positionAccountsWithoutStock = (stockId: number): Account[] => accounts.filter(account => {
+    const portfolioAccount = portfolio?.accounts.find(item => item.id === account.id)
+    return !portfolioAccount?.positions.some(position => position.stock_id === stockId)
+  })
 
   const removeFromWatchlist = async (stock: Stock) => {
     if (hasAnyPositionForStockId(stock.id)) {
@@ -893,8 +891,10 @@ export default function StocksPage() {
   }
 
   // ========== Position handlers ==========
-  const openPositionDialog = (accountId: number, position?: Position) => {
+  const openPositionDialog = (accountId: number, position?: Position, stockToAdd?: Stock, accountOptions: Account[] = accounts) => {
     setPositionDialogAccountId(accountId)
+    setPositionDialogAccountOptions(accountOptions)
+    setAllowPositionAccountSelection(!!stockToAdd)
     setPositionSearchQuery('')
     setPositionSearchResults([])
     setShowPositionDropdown(false)
@@ -912,6 +912,20 @@ export default function StocksPage() {
         stock_asset_type: position.asset_type || 'stock',
       })
       setEditPositionId(position.id)
+    } else if (stockToAdd) {
+      setPositionForm({
+        account_id: accountId,
+        stock_id: stockToAdd.id,
+        cost_price: '',
+        quantity: '',
+        invested_amount: '',
+        trading_style: '',
+        stock_symbol: stockToAdd.symbol,
+        stock_name: stockToAdd.name,
+        stock_market: stockToAdd.market,
+        stock_asset_type: stockToAdd.asset_type || 'stock',
+      })
+      setEditPositionId(null)
     } else {
       setPositionForm({
         account_id: accountId,
@@ -928,6 +942,15 @@ export default function StocksPage() {
       setEditPositionId(null)
     }
     setPositionDialogOpen(true)
+  }
+
+  const openWatchPositionDialog = (stock: Stock, accountOptions: Account[]) => {
+    if (accounts.length === 0) {
+      openAccountDialog()
+      return
+    }
+    if (accountOptions.length === 0) return
+    openPositionDialog(accountOptions[0].id, undefined, stock, accountOptions)
   }
 
   const doPositionSearch = async (q: string, market: string = positionSearchMarket) => {
@@ -1177,6 +1200,37 @@ export default function StocksPage() {
   }
 
   const formatQuotePrice = (value: number, assetType?: 'stock' | 'etf', market?: string) => value.toFixed(assetType === 'etf' && market !== 'US' ? 3 : 2)
+  const formatWatchPrice = (value: number, stock: Stock) => {
+    const currency = stock.market === 'CN' ? '¥' : stock.market === 'HK' ? 'HK$' : '$'
+    return `${currency}${formatQuotePrice(value, stock.asset_type, stock.market)}`
+  }
+
+  const formatWatchDate = (iso?: string | null) => {
+    if (!iso) return stockT('stocksPage.messages.empty')
+    const date = new Date(iso)
+    if (Number.isNaN(date.getTime())) return stockT('stocksPage.messages.empty')
+    return new Intl.DateTimeFormat(getCurrentLocale(), {
+      timeZone: browserTimezone(), year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(date)
+  }
+
+  const watchDateKey = (iso?: string | null) => {
+    if (!iso) return ''
+    const date = new Date(iso)
+    if (Number.isNaN(date.getTime())) return ''
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: browserTimezone(), year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(date)
+    const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(item => item.type === type)?.value || ''
+    return `${part('year')}-${part('month')}-${part('day')}`
+  }
+
+  const watchChangePct = (stock: Stock): number | null => {
+    const current = getStockQuote(`${stock.market}:${stock.symbol}`)?.current_price
+    const baseline = stock.watch_price
+    if (current == null || baseline == null || !Number.isFinite(current) || !Number.isFinite(baseline) || current <= 0 || baseline <= 0) return null
+    return (current - baseline) / baseline * 100
+  }
 
   // 获取股票的行情信息
   const getStockQuote = (quoteKey: string) => {
@@ -1250,6 +1304,51 @@ export default function StocksPage() {
   const watchlistCount = useMemo(() => {
     return stocks.length
   }, [stocks])
+
+  const filteredWatchlist = stocks
+    .filter(stock => !stockListFilter || stock.market === stockListFilter)
+    .filter(stock => {
+      if (tour?.active || !watchlistOnlyAlerts) return true
+      const { suggestion } = getSuggestionForStock(stock.symbol, stock.market)
+      return !!suggestion?.should_alert
+    })
+    .sort((a, b) => {
+      const manualOrder = Number(a.sort_order || 0) - Number(b.sort_order || 0) || a.id - b.id
+      if (watchlistSort === 'default') {
+        const aTime = a.created_at ? Date.parse(a.created_at) : Number.NaN
+        const bTime = b.created_at ? Date.parse(b.created_at) : Number.NaN
+        if (!Number.isFinite(aTime) || !Number.isFinite(bTime)) {
+          if (Number.isFinite(aTime) !== Number.isFinite(bTime)) return Number.isFinite(aTime) ? -1 : 1
+          return manualOrder
+        }
+        return bTime - aTime || manualOrder
+      }
+      const aChange = watchChangePct(a)
+      const bChange = watchChangePct(b)
+      if (aChange == null || bChange == null) {
+        if ((aChange == null) !== (bChange == null)) return aChange == null ? 1 : -1
+        return manualOrder
+      }
+      const diff = watchlistSort === 'descending' ? bChange - aChange : aChange - bChange
+      return diff || manualOrder
+    })
+
+  const watchlistSections = (() => {
+    if (watchlistSort !== 'default') {
+      return [{ key: 'all', date: null as string | null, items: filteredWatchlist }]
+    }
+    const byDate = new Map<string, Stock[]>()
+    for (const stock of filteredWatchlist) {
+      const date = watchDateKey(stock.created_at)
+      byDate.set(date, [...(byDate.get(date) || []), stock])
+    }
+    return [...byDate.entries()]
+      .sort(([a], [b]) => {
+        if (!a || !b) return a ? -1 : b ? 1 : 0
+        return b.localeCompare(a)
+      })
+      .map(([date, items]) => ({ key: date || 'unknown', date, items }))
+  })()
 
   const toggleAccountExpanded = (id: number) => {
     setExpandedAccounts(prev => {
@@ -1354,7 +1453,7 @@ export default function StocksPage() {
             <Button variant="secondary" onClick={() => openAccountDialog()}>
               <Building2 className="w-4 h-4" /> {stockT('stocksPage.messages.addAccount')}
             </Button>
-            <Button data-tour="add-stock" onClick={() => { setStockForm(emptyStockForm); setSearchQuery(''); setShowStockForm(true) }}>
+            <Button data-tour="add-stock" onClick={openStockAddDialog}>
               <Plus className="w-4 h-4" /> {stockT('stocksPage.messages.addStock')}
             </Button>
           </div>
@@ -1367,7 +1466,7 @@ export default function StocksPage() {
             <Button variant="secondary" size="sm" className="h-8 w-8 p-0" onClick={() => openAccountDialog()}>
               <Building2 className="w-4 h-4" />
             </Button>
-            <Button data-tour="add-stock" aria-label={stockT('stocksPage.messages.addStock')} size="sm" className="h-8 w-8 p-0" onClick={() => { setStockForm(emptyStockForm); setSearchQuery(''); setShowStockForm(true) }}>
+            <Button data-tour="add-stock" aria-label={stockT('stocksPage.messages.addStock')} size="sm" className="h-8 w-8 p-0" onClick={openStockAddDialog}>
               <Plus className="w-4 h-4" />
             </Button>
           </div>
@@ -1594,19 +1693,25 @@ export default function StocksPage() {
               </div>
               {showDropdown && (
                 <div className="relative w-full mt-2 max-h-64 overflow-auto overscroll-contain scrollbar card shadow-lg">
-                  {searchResults.map(item => (
-                    <button
-                      key={`${item.market}-${item.symbol}`}
-                      type="button"
-                      onClick={() => selectStock(item)}
-                      className="w-full flex items-center gap-3 px-4 py-3 text-[13px] hover:bg-accent/50 text-left transition-colors"
-                    >
-                      <span className="font-mono text-muted-foreground text-[12px] w-14">{item.symbol}</span>
-                      <span className="flex-1 font-medium text-foreground">{item.name}</span>
-                      {item.asset_type === 'etf' && <Badge variant="secondary">{stockT('stocksPage.assetTypes.etf')}</Badge>}
-                      <Badge variant="secondary">{marketLabel(item.market)}</Badge>
-                    </button>
-                  ))}
+                  {searchResults.map(item => {
+                    const alreadyAdded = isStockInWatchlist(item.symbol, item.market)
+                    return (
+                      <button
+                        key={`${item.market}-${item.symbol}`}
+                        type="button"
+                        onClick={() => selectStock(item)}
+                        disabled={alreadyAdded}
+                        title={alreadyAdded ? stockT('stocksPage.messages.stockAlreadyInWatchlist') : undefined}
+                        className={`w-full flex items-center gap-3 px-4 py-3 text-[13px] text-left transition-colors ${alreadyAdded ? 'cursor-not-allowed opacity-60' : 'hover:bg-accent/50'}`}
+                      >
+                        <span className="font-mono text-muted-foreground text-[12px] w-14">{item.symbol}</span>
+                        <span className="flex-1 font-medium text-foreground">{item.name}</span>
+                        {item.asset_type === 'etf' && <Badge variant="secondary">{stockT('stocksPage.assetTypes.etf')}</Badge>}
+                        <Badge variant="secondary">{marketLabel(item.market)}</Badge>
+                        {alreadyAdded && <Badge variant="outline">{stockT('stocksPage.messages.alreadyInWatchlist')}</Badge>}
+                      </button>
+                    )
+                  })}
                 </div>
               )}
               {stockForm.symbol && (
@@ -1620,12 +1725,17 @@ export default function StocksPage() {
                       <SelectItem value="etf">{stockT('stocksPage.assetTypes.etf')}</SelectItem>
                     </SelectContent>
                   </Select>
+                  {isStockInWatchlist(stockForm.symbol, stockForm.market) && (
+                    <span role="status" className="text-[11px] text-amber-600">
+                      {stockT('stocksPage.messages.stockAlreadyInWatchlist')}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
             <div className="mt-6 flex items-center gap-3 justify-end">
               <Button type="button" variant="ghost" onClick={() => { setShowStockForm(false); setSearchQuery('') }}>{stockT('stocksPage.messages.cancel')}</Button>
-              <Button type="submit" disabled={!stockForm.symbol}>{stockT('stocksPage.messages.confirmAdd')}</Button>
+              <Button type="submit" disabled={!stockForm.symbol || isStockInWatchlist(stockForm.symbol, stockForm.market)}>{stockT('stocksPage.messages.confirmAdd')}</Button>
             </div>
           </form>
         </DialogContent>
@@ -2060,9 +2170,13 @@ export default function StocksPage() {
       {/* Watchlist */}
       {viewTab === 'watchlist' && (
         <div data-tour="watchlist" className="card p-4">
-          <div className="flex items-center justify-between mb-3">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-[13px] font-semibold text-foreground">{stockT('stocksPage.messages.watchlist')}</h3>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center justify-end gap-1">
+              <Button variant="secondary" size="sm" className="h-7 px-2 text-[11px]" aria-label={stockT('stocksPage.messages.addStock')} onClick={openStockAddDialog}>
+                <Plus className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{stockT('stocksPage.messages.addStock')}</span>
+              </Button>
               {[
                 { value: '', label: stockT('stocksPage.markets.all'), count: stocks.length },
                 { value: 'CN', label: stockT('stocksPage.markets.cn'), count: stocks.filter(s => s.market === 'CN').length },
@@ -2081,14 +2195,9 @@ export default function StocksPage() {
                   {opt.label} ({opt.count})
                 </button>
               ))}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between mb-3">
-            <div className="text-[11px] text-muted-foreground">{stockT('stocksPage.messages.filter')}</div>
-            <div className="flex items-center gap-2">
               <button
                 onClick={() => setWatchlistOnlyAlerts(!watchlistOnlyAlerts)}
+                aria-pressed={watchlistOnlyAlerts}
                 className={`text-[11px] px-2.5 py-1 rounded-md border transition-colors ${
                   watchlistOnlyAlerts
                     ? 'bg-rose-500/10 border-rose-500/30 text-rose-600'
@@ -2105,20 +2214,61 @@ export default function StocksPage() {
               <div className="text-[13px] text-muted-foreground">{stockT('stocksPage.messages.noWatchlist')}</div>
               <div className="mt-2 text-[11px] text-muted-foreground/70">{stockT('stocksPage.messages.startAddWatchlist')}</div>
             </div>
+          ) : filteredWatchlist.length === 0 ? (
+            <div className="py-10 text-center text-[12px] text-muted-foreground">
+              {stockT('stocksPage.messages.watchlistNoMatches')}
+            </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {stocks
-                .filter(s => !stockListFilter || s.market === stockListFilter)
-                .sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0) || a.id - b.id)
-                .filter(stock => {
-                  if (tour?.active || !watchlistOnlyAlerts) return true
-                  const { suggestion } = getSuggestionForStock(stock.symbol, stock.market)
-                  return !!suggestion?.should_alert
-                })
-                .map((stock) => {
+            <>
+            <div className="mb-3 hidden xl:grid grid-cols-[minmax(190px,0.9fr)_minmax(100px,0.55fr)_minmax(150px,0.8fr)_minmax(240px,1.4fr)_minmax(95px,0.6fr)_minmax(82px,0.5fr)_184px] items-center gap-x-4 border-b border-border/40 px-3 pb-2 text-[10px] font-semibold text-muted-foreground">
+              <span>{stockT('stocksPage.messages.stock')}</span>
+              <span>{stockT('stocksPage.messages.watchColumnPrice')}</span>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded-sm text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                aria-label={stockT(watchlistSort === 'default' ? 'stocksPage.messages.watchSortSinceAddedDefault' : watchlistSort === 'ascending' ? 'stocksPage.messages.watchSortSinceAddedAscending' : 'stocksPage.messages.watchSortSinceAddedDescending')}
+                title={stockT(watchlistSort === 'default' ? 'stocksPage.messages.watchSortSinceAddedDefault' : watchlistSort === 'ascending' ? 'stocksPage.messages.watchSortSinceAddedAscending' : 'stocksPage.messages.watchSortSinceAddedDescending')}
+                onClick={() => setWatchlistSort(current => current === 'default' ? 'ascending' : current === 'ascending' ? 'descending' : 'default')}
+              >
+                <span>{stockT('stocksPage.messages.watchSinceAdded')}</span>
+                {watchlistSort === 'default' ? (
+                  <ArrowUpDown aria-hidden="true" className="h-3 w-3 text-muted-foreground/60" />
+                ) : watchlistSort === 'ascending' ? (
+                  <ChevronUp aria-hidden="true" className="h-3 w-3 text-primary" />
+                ) : (
+                  <ChevronDown aria-hidden="true" className="h-3 w-3 text-primary" />
+                )}
+              </button>
+              <span className="pl-3">{stockT('stocksPage.messages.watchColumnAnalysis')}</span>
+              <span className="pl-3">{stockT('stocksPage.messages.agent')}</span>
+              <span className="text-right">{stockT('stocksPage.messages.watchColumnQuote')}</span>
+              <span className="text-right">{stockT('stocksPage.messages.actions')}</span>
+            </div>
+            <div className="space-y-3">
+              {watchlistSections.map(section => (
+                <section key={section.key}>
+                  {section.date !== null ? (
+                    <div className="mb-1.5 flex items-center gap-2 px-1">
+                      <span className="h-4 w-1 rounded-full bg-primary/80" />
+                      <h4 className="font-mono text-[12px] font-semibold tracking-wide text-foreground">
+                        {section.date || stockT('stocksPage.messages.watchDateUnknown')}
+                      </h4>
+                      <span className="text-[10px] text-muted-foreground">
+                        {stockT('stocksPage.messages.watchGroupCount', { count: section.items.length })}
+                      </span>
+                      <span className="h-px flex-1 bg-border/50" />
+                    </div>
+                  ) : null}
+                  <div className="overflow-hidden rounded-xl border border-border/40 bg-background/30 divide-y divide-border/40">
+                    {section.items.map(stock => {
                 const quote = getStockQuote(`${stock.market}:${stock.symbol}`)
                 const changeColor = marketSignTextClass(quote?.change_pct)
+                const sinceAddedPct = watchChangePct(stock)
+                const sinceAddedAmount = sinceAddedPct != null && quote?.current_price != null && stock.watch_price != null
+                  ? quote.current_price - stock.watch_price
+                  : null
                 const { suggestion, kline } = getSuggestionForStock(stock.symbol, stock.market)
+                const eligiblePositionAccounts = positionAccountsWithoutStock(stock.id)
                 return (
                   <div
                     key={stock.id}
@@ -2126,52 +2276,26 @@ export default function StocksPage() {
                     role={tour?.active && tour.step === 'stock' ? 'button' : undefined}
                     tabIndex={tour?.active && tour.step === 'stock' ? 0 : undefined}
                     onKeyDown={e => { if (tour?.active && tour.step === 'stock' && ['Enter', ' '].includes(e.key)) { e.preventDefault(); void tour.selectStock(stock.id) } }}
-                    draggable={stockListFilter === '' && !watchlistOnlyAlerts}
-                    onDragStart={(e) => {
-                      if (stockListFilter !== '' || watchlistOnlyAlerts) return
-                      watchDragSnapshotRef.current = stocks
-                      setDraggingWatchStockId(stock.id)
-                      e.dataTransfer.effectAllowed = 'move'
-                    }}
-                    onDragOver={(e) => {
-                      if (stockListFilter !== '' || watchlistOnlyAlerts) return
-                      e.preventDefault()
-                      e.dataTransfer.dropEffect = 'move'
-                      if (draggingWatchStockId != null) {
-                        previewWatchlistReorder(draggingWatchStockId, stock.id)
-                      }
-                    }}
-                    onDrop={(e) => {
-                      if (stockListFilter !== '' || watchlistOnlyAlerts) return
-                      e.preventDefault()
-                      if (draggingWatchStockId != null) commitWatchlistReorder()
-                      setDraggingWatchStockId(null)
-                      watchDragSnapshotRef.current = null
-                    }}
-                    onDragEnd={() => {
-                      setDraggingWatchStockId(null)
-                      watchDragSnapshotRef.current = null
-                    }}
-                    className={`group rounded-xl border border-border/40 bg-background/30 hover:bg-accent/20 transition-colors p-3 cursor-pointer ${draggingWatchStockId === stock.id ? 'opacity-60' : ''}`}
+                    className="group cursor-pointer px-3 py-1.5 transition-colors hover:bg-accent/20 sm:px-3 sm:py-2"
                     onClick={() => {
                       if (isSuppressCardClick()) return
                       if (tour?.active && tour.step === 'stock') { void tour.selectStock(stock.id); return }
                       setAgentDialogStock(stock)
                     }}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className={`text-[9px] px-1 py-0.5 rounded ${marketBadge(stock.market).style}`}>
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 xl:grid-cols-[minmax(190px,0.9fr)_minmax(100px,0.55fr)_minmax(150px,0.8fr)_minmax(240px,1.4fr)_minmax(95px,0.6fr)_minmax(82px,0.5fr)_184px] xl:gap-x-4 xl:gap-y-0">
+                      <div className="col-start-1 row-start-1 min-w-0 xl:col-start-1 xl:row-start-1">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className={`shrink-0 rounded px-1 py-0.5 text-[9px] ${marketBadge(stock.market).style}`}>
                             {marketBadge(stock.market).label}
                           </span>
                           <button
-                            className="font-mono text-[12px] font-semibold text-foreground hover:text-primary"
+                            className="shrink-0 font-mono text-[12px] font-semibold text-foreground hover:text-primary"
                             onClick={(e) => { e.stopPropagation(); if (tour?.active && tour.step === 'stock') { void tour.selectStock(stock.id); return }; openStockDetail(stock.symbol, stock.market, stock.name, false) }}
                           >
                             {stock.symbol}
                           </button>
-                          <StockAnalysisLink symbol={stock.symbol} market={stock.market} name={stock.name} assetType={stock.asset_type} className="text-[12px] text-muted-foreground truncate hover:text-primary hover:underline underline-offset-2" onClick={(event) => {
+                          <StockAnalysisLink symbol={stock.symbol} market={stock.market} name={stock.name} assetType={stock.asset_type} className="min-w-0 truncate text-[12px] text-muted-foreground hover:text-primary hover:underline underline-offset-2" onClick={(event) => {
                             if (tour?.active && tour.step === 'stock') {
                               event.preventDefault()
                               void tour.selectStock(stock.id)
@@ -2182,57 +2306,99 @@ export default function StocksPage() {
                           </StockAnalysisLink>
                         </div>
                       </div>
-                      <div className="text-right">
-                        <div title={quoteHint(quote || {})} className={`font-mono text-[14px] font-bold leading-tight ${changeColor}`}>
-                          {quote?.current_price != null ? formatQuotePrice(quote.current_price, stock.asset_type, stock.market) : '--'}
-                        </div>
-                        <div className={`font-mono text-[11px] leading-tight ${changeColor}`}>
-                          {quote?.change_pct != null ? `${quote.change_pct >= 0 ? '+' : ''}${quote.change_pct.toFixed(2)}%` : '--'}
-                        </div>
-                      </div>
-                    </div>
 
-                    <div className="mt-2">
-                      {(suggestion || kline) ? (
-                        <SuggestionBadge
-                          suggestion={suggestion}
-                          stockName={stock.name}
-                          stockSymbol={stock.symbol}
-                          kline={kline}
-                          market={stock.market}
-                          hasPosition={false}
-                        />
-                      ) : (
-                        <div className="text-[11px] text-muted-foreground/70 py-2">{stockT('stocksPage.messages.noAnalysis')}</div>
-                      )}
-                    </div>
-
-                    <div className="mt-2 pt-2 border-t border-border/30 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 flex-wrap">
-                        {stock.agents && stock.agents.length > 0 ? (
-                          <Badge variant="secondary" className="text-[10px]">{stockT('stocksPage.messages.agentCount', { count: stock.agents.length })}</Badge>
-                        ) : (
-                          <span className="text-[10px] text-muted-foreground/60">{stockT('stocksPage.messages.notConfigured')}</span>
-                        )}
-                        {runningAgents[stock.id] && (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-amber-600">
-                            <span className="w-3 h-3 border-2 border-current/30 border-t-current rounded-full animate-spin" />
-                            {agentName(runningAgents[stock.id] || '', agents.find(a => a.name === runningAgents[stock.id])?.display_name)}
+                      <div className="col-start-2 row-start-1 whitespace-nowrap text-right xl:col-start-6 xl:row-start-1">
+                        <div title={quoteHint(quote || {})} className={`flex items-baseline justify-end gap-1.5 font-mono ${changeColor}`}>
+                          <span className="text-[13px] font-bold leading-none">
+                            {quote?.current_price != null ? formatQuotePrice(quote.current_price, stock.asset_type, stock.market) : '--'}
                           </span>
-                        )}
+                          <span className="text-[10px] leading-none">
+                            {quote?.change_pct != null ? `${quote.change_pct >= 0 ? '+' : ''}${quote.change_pct.toFixed(2)}%` : '--'}
+                          </span>
+                        </div>
                       </div>
+
+                      <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/30 pt-1 text-[10px] text-muted-foreground xl:contents">
+                        <div className="flex min-w-0 flex-col gap-0.5 xl:col-start-2 xl:row-start-1 xl:justify-center">
+                          {stock.watch_price != null ? (
+                            <span className="whitespace-nowrap" title={stock.watch_price_at ? stockT('stocksPage.messages.watchPriceCapturedAt', { date: formatWatchDate(stock.watch_price_at) }) : undefined}>
+                              <span className="xl:hidden">{stockT('stocksPage.messages.watchPrice', { price: formatWatchPrice(stock.watch_price, stock) })}</span>
+                              <span className="hidden xl:inline">{formatWatchPrice(stock.watch_price, stock)}</span>
+                            </span>
+                          ) : (
+                            <span className="whitespace-nowrap" title={stockT('stocksPage.messages.watchPriceUnavailable')}>
+                              <span className="xl:hidden">{stockT('stocksPage.messages.watchPriceUnavailable')}</span>
+                              <span className="hidden xl:inline">{stockT('stocksPage.messages.empty')}</span>
+                            </span>
+                          )}
+                          {watchlistSort !== 'default' && (
+                            <span className="whitespace-nowrap text-[9px] text-muted-foreground/70">
+                              {stockT('stocksPage.messages.watchAdded', { date: formatWatchDate(stock.created_at) })}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex min-w-0 flex-col gap-0.5 xl:col-start-3 xl:row-start-1 xl:justify-center">
+                          <span className="text-[9px] text-muted-foreground xl:hidden">{stockT('stocksPage.messages.watchSinceAdded')}</span>
+                          {sinceAddedPct != null && sinceAddedAmount != null ? (
+                            <span className={`whitespace-nowrap font-mono font-medium ${marketSignTextClass(sinceAddedPct)}`}>
+                              {sinceAddedPct >= 0 ? '+' : ''}{sinceAddedPct.toFixed(2)}% ({sinceAddedAmount >= 0 ? '+' : ''}{formatWatchPrice(sinceAddedAmount, stock)})
+                            </span>
+                          ) : <span className="whitespace-nowrap">{stockT('stocksPage.messages.watchChangeUnavailable')}</span>}
+                        </div>
+                        <div className="flex min-w-0 items-center gap-2 xl:col-start-4 xl:row-start-1 xl:border-l xl:border-border/60 xl:pl-3">
+                          <span className="shrink-0 text-[9px] text-muted-foreground xl:hidden">{stockT('stocksPage.messages.watchColumnAnalysis')}</span>
+                          {(suggestion || kline) ? (
+                            <SuggestionBadge
+                              suggestion={suggestion}
+                              stockName={stock.name}
+                              stockSymbol={stock.symbol}
+                              kline={kline}
+                              market={stock.market}
+                              hasPosition={false}
+                              compact
+                            />
+                          ) : <span className="text-muted-foreground/60">{stockT('stocksPage.messages.empty')}</span>}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-x-2 xl:col-start-5 xl:row-start-1 xl:border-l xl:border-border/60 xl:pl-3">
+                          {stock.agents && stock.agents.length > 0 ? (
+                            <Badge variant="secondary" className="whitespace-nowrap px-1.5 py-0 text-[9px]">{stockT('stocksPage.messages.agentCount', { count: stock.agents.length })}</Badge>
+                          ) : (
+                            <span className="whitespace-nowrap text-[9px] text-muted-foreground/60">{stockT('stocksPage.messages.notConfigured')}</span>
+                          )}
+                          {runningAgents[stock.id] && (
+                            <span className="inline-flex max-w-[110px] items-center gap-1 truncate text-[9px] text-amber-600">
+                              <span className="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-2 border-current/30 border-t-current" />
+                              <span className="truncate">{agentName(runningAgents[stock.id] || '', agents.find(a => a.name === runningAgents[stock.id])?.display_name)}</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
                       <div
-                        className="flex items-center gap-1 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                        className="col-span-2 flex items-center justify-end gap-0.5 xl:col-span-1 xl:col-start-7 xl:row-start-1 xl:shrink-0"
                         onClick={(e) => e.stopPropagation()}
                       >
+                        {accounts.length === 0 || eligiblePositionAccounts.length > 0 ? (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-6 w-6 hover:text-primary"
+                            onClick={() => openWatchPositionDialog(stock, eligiblePositionAccounts)}
+                            title={stockT('stocksPage.messages.addPosition')}
+                            aria-label={stockT('stocksPage.messages.addPosition')}
+                          >
+                            <Wallet className="h-3.5 w-3.5" />
+                          </Button>
+                        ) : null}
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-7 w-7"
+                          className="h-6 w-6"
                           onClick={() => openKlineDialog(stock.symbol, stock.market, stock.name, false)}
                           title={stockT('stocksPage.messages.klineIndicator')}
+                          aria-label={stockT('stocksPage.messages.klineIndicator')}
                         >
-                          <BarChart3 className="w-3.5 h-3.5" />
+                          <BarChart3 className="h-3.5 w-3.5" />
                         </Button>
                         <StockPriceAlertPanel
                           mode="icon"
@@ -2247,45 +2413,53 @@ export default function StocksPage() {
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-7 w-7"
+                          className="h-6 w-6"
                           onClick={() => openNewsDialog(stock.name)}
                           title={stockT('stocksPage.messages.relatedNews')}
+                          aria-label={stockT('stocksPage.messages.relatedNews')}
                         >
-                          <Newspaper className="w-3.5 h-3.5" />
+                          <Newspaper className="h-3.5 w-3.5" />
                         </Button>
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-7 w-7 hover:text-primary"
+                          className="h-6 w-6 hover:text-primary"
                           title={stockT('stocksPage.messages.deepAnalysis')}
+                          aria-label={stockT('stocksPage.messages.deepAnalysis')}
                           onClick={() => openDeepAnalysis(stock.id, stock.symbol, stock.name)}
                         >
-                          <Brain className="w-3.5 h-3.5" />
+                          <Brain className="h-3.5 w-3.5" />
                         </Button>
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-7 w-7"
+                          className="h-6 w-6"
                           onClick={() => openStockDetail(stock.symbol, stock.market, stock.name, false)}
                           title={stockT('stocksPage.messages.detail')}
+                          aria-label={stockT('stocksPage.messages.detail')}
                         >
-                          <ExternalLink className="w-3.5 h-3.5" />
+                          <ExternalLink className="h-3.5 w-3.5" />
                         </Button>
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-7 w-7 hover:text-destructive"
+                          className="h-6 w-6 hover:text-destructive"
                           onClick={() => setRemoveWatchStock(stock)}
                           title={stockT('stocksPage.messages.deleteStock')}
+                          aria-label={stockT('stocksPage.messages.deleteStock')}
                         >
-                          <X className="w-3.5 h-3.5" />
+                          <X className="h-3.5 w-3.5" />
                         </Button>
                       </div>
                     </div>
                   </div>
                 )
               })}
+                  </div>
+                </section>
+              ))}
             </div>
+            </>
           )}
         </div>
       )}
@@ -2368,6 +2542,13 @@ export default function StocksPage() {
         setPositionForm={setPositionForm}
         accounts={accounts}
         positionDialogAccountId={positionDialogAccountId}
+        positionAccountOptions={positionDialogAccountOptions}
+        allowAccountSelection={allowPositionAccountSelection}
+        lockStockSelection={allowPositionAccountSelection}
+        onAccountChange={accountId => {
+          setPositionDialogAccountId(accountId)
+          setPositionForm(previous => ({ ...previous, account_id: accountId }))
+        }}
         positionSearchQuery={positionSearchQuery}
         setPositionSearchQuery={setPositionSearchQuery}
         positionSearchResults={positionSearchResults}

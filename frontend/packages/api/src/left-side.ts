@@ -19,6 +19,8 @@ export interface LeftSideSnapshot {
   universe_total: number
   excluded_st_count: number
   excluded_new_listing_count: number
+  excluded_delisted_count: number
+  excluded_inactive_catalog_count: number
   universe_filter_source: string
   universe_filter_observed_at: string
   listing_filter_source: string
@@ -37,6 +39,9 @@ export interface LeftSideSnapshot {
   consensus_checked: number
   consensus_errors: number
   risk_pending_count: number
+  risk_checked_count: number
+  risk_verified_count: number
+  risk_errors: number
   universe_observed_at: string
   universe_source: string
   universe_age_seconds: number | null
@@ -73,6 +78,9 @@ export interface LeftSideRankingItem {
   drawdown_30: number | null
   drawdown_90: number | null
   risk_status: string
+  risk_checks: Array<{ key: string; status: string; message: string }>
+  risk_checked_at: string
+  risk_source: string
   admission_status: string
   pe_observed_at: string
   pe_source: string

@@ -25,6 +25,9 @@ export interface Stock {
   name: string
   market: string
   sort_order?: number
+  watch_price?: number | null
+  watch_price_at?: string | null
+  created_at?: string | null
   agents: StockAgentInfo[]
 }
 

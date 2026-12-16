@@ -79,6 +79,7 @@ interface SuggestionBadgeProps {
   stockSymbol?: string
   kline?: KlineSummary | null
   showFullInline?: boolean  // 是否在行内显示完整信息（Dashboard 模式）
+  compact?: boolean         // 紧凑列表模式：徽章与来源信息同行显示
   market?: string           // 市场（用于技术指标弹窗）
   hasPosition?: boolean     // 是否持仓（用于技术指标弹窗）
   showTechnicalCompanion?: boolean // 是否展示技术指标对照徽章
@@ -136,6 +137,7 @@ export function SuggestionBadge({
   stockSymbol,
   kline,
   showFullInline = false,
+  compact = false,
   market = 'CN',
   hasPosition = false,
   showTechnicalCompanion = true,
@@ -339,11 +341,11 @@ export function SuggestionBadge({
     const tech = buildKlineSuggestion(kline as any, hasPosition, klineTr)
     return (
       <>
-        <div className="inline-flex flex-col items-start gap-0.5">
+        <div className="inline-flex items-center">
           <TechnicalBadge
-            label={technicalLabel(tech)}
+            label={compact ? `${tr('technicalShort')} · ${technicalLabel(tech)}` : technicalLabel(tech)}
             tone={technicalToneFromSuggestionAction(tech.action, tech.action_label)}
-            size="md"
+            size={compact ? 'xs' : 'md'}
             onClick={(e) => {
               e.stopPropagation()
               setKlineDialogOpen(true)
@@ -371,18 +373,20 @@ export function SuggestionBadge({
   // 持仓页模式：小徽章 + 点击弹窗
   const timeStr = formatSuggestionTime(suggestion.created_at, locale)
   const sourceInfo = ''
+  const compactSource = `${tr('source')}${localizedAgent || 'AI'}${timeStr ? ` · ${timeStr}` : ''}`
 
   return (
     <>
-      <div className="inline-flex flex-col items-start gap-0.5">
-        <div className="inline-flex items-center gap-1">
+      <div className={compact ? 'inline-flex max-w-full min-w-0 items-center gap-2' : 'inline-flex flex-col items-start gap-0.5'}>
+        <div className="inline-flex shrink-0 items-center gap-1.5">
           <AiSuggestionBadge
             {...suggestion}
             action={suggestion.action}
             actionLabel={localizedAction(suggestion.action, suggestion.action_label)}
             isAI={isAI}
             isExpired={!!suggestion.is_expired}
-            size="md"
+            size={compact ? 'xs' : 'md'}
+            className={compact && isAI ? 'ml-3' : undefined}
             onClick={(e) => {
               e.stopPropagation()
               if (isTechnical) setKlineDialogOpen(true)
@@ -397,7 +401,7 @@ export function SuggestionBadge({
                 <TechnicalBadge
                   label={`${tr('technicalShort')} · ${technicalLabel(tech)}`}
                   tone={tech ? technicalToneFromSuggestionAction(tech.action, tech.action_label) : 'neutral'}
-                  size="md"
+                  size={compact ? 'xs' : 'md'}
                   onClick={(e) => { e.stopPropagation(); setKlineDialogOpen(true) }}
                   title={tr('technicalTitle')}
                 />
@@ -407,10 +411,13 @@ export function SuggestionBadge({
         </div>
         {/* 来源和时间（显示在徽章下方，仅 AI 建议以增强区分）*/}
         {isAI && (
-          <div className="mt-1 text-[10px] text-muted-foreground/70">
-            {tr('source')}{localizedAgent || 'AI'}{timeStr && ` · ${timeStr}`}
-            {suggestion.is_expired && <span className="ml-1 text-amber-600">{tr('expired')}</span>}
-          </div>
+          <>
+            <div className={compact ? 'max-w-[190px] min-w-0 truncate text-[10px] text-muted-foreground/70' : 'mt-1 text-[10px] text-muted-foreground/70'} title={compact ? compactSource : undefined}>
+              {compact ? compactSource : <>{tr('source')}{localizedAgent || 'AI'}{timeStr && ` · ${timeStr}`}</>}
+              {!compact && suggestion.is_expired && <span className="ml-1 text-amber-600">{tr('expired')}</span>}
+            </div>
+            {compact && suggestion.is_expired && <span className="shrink-0 text-[10px] text-amber-600">{tr('expired')}</span>}
+          </>
         )}
       </div>
 

@@ -103,6 +103,7 @@ export default function StockPriceAlertPanel(props: {
       enabled: Number(props.initialEnabled || 0),
     }
   }, [open, props.initialEnabled, props.initialTotal, summary])
+  const triggerLabel = shownSummary.total > 0 ? `${tr('alert')} ${shownSummary.enabled}/${shownSummary.total}` : tr('priceAlert')
   const formStocks = useMemo(() => {
     return stocks
   }, [stocks])
@@ -256,7 +257,8 @@ export default function StockPriceAlertPanel(props: {
       className="h-8 px-2.5"
       onClick={() => setOpen(true)}
       type="button"
-      title={shownSummary.total > 0 ? `${tr('alert')} ${shownSummary.enabled}/${shownSummary.total}` : tr('priceAlert')}
+      title={triggerLabel}
+      aria-label={triggerLabel}
     >
       <Bell className="w-3.5 h-3.5" />
       {tr('alert')} {shownSummary.total > 0 ? `${shownSummary.enabled}/${shownSummary.total}` : '0'}
@@ -265,7 +267,8 @@ export default function StockPriceAlertPanel(props: {
     <button
       className="relative inline-flex items-center justify-center h-7 w-7 rounded-md hover:bg-accent/40 transition-colors"
       onClick={() => setOpen(true)}
-      title={shownSummary.total > 0 ? `${tr('alert')} ${shownSummary.enabled}/${shownSummary.total}` : tr('priceAlert')}
+      title={triggerLabel}
+      aria-label={triggerLabel}
       type="button"
     >
       <Bell className="w-3.5 h-3.5" />

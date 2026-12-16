@@ -17,6 +17,10 @@ interface Props {
   setPositionForm: (form: PositionForm) => void
   accounts: Account[]
   positionDialogAccountId: number | null
+  positionAccountOptions: Account[]
+  allowAccountSelection: boolean
+  lockStockSelection: boolean
+  onAccountChange: (accountId: number) => void
   positionSearchQuery: string
   setPositionSearchQuery: (value: string) => void
   positionSearchResults: SearchResult[]
@@ -33,7 +37,7 @@ interface Props {
   handlePositionSubmit: () => void
   marketBadge: (market: string) => { label: string; style: string }
 }
-export function PositionDialog({ positionDialogOpen, setPositionDialogOpen, editPositionId, positionForm, setPositionForm, accounts, positionDialogAccountId, positionSearchQuery, setPositionSearchQuery, positionSearchResults, setPositionSearchResults, showPositionDropdown, setShowPositionDropdown, positionSearchMarket, setPositionSearchMarket, positionSearching, positionDropdownRef, handlePositionSearchMarketChange, handlePositionSearchInput, selectPositionStock, handlePositionSubmit, marketBadge }: Props) {
+export function PositionDialog({ positionDialogOpen, setPositionDialogOpen, editPositionId, positionForm, setPositionForm, accounts, positionDialogAccountId, positionAccountOptions, allowAccountSelection, lockStockSelection, onAccountChange, positionSearchQuery, setPositionSearchQuery, positionSearchResults, setPositionSearchResults, showPositionDropdown, setShowPositionDropdown, positionSearchMarket, setPositionSearchMarket, positionSearching, positionDropdownRef, handlePositionSearchMarketChange, handlePositionSearchInput, selectPositionStock, handlePositionSubmit, marketBadge }: Props) {
   const { t: stockT } = useTranslation('configuration')
   return (
     <Dialog
@@ -56,7 +60,22 @@ export function PositionDialog({ positionDialogOpen, setPositionDialogOpen, edit
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 mt-2">
-          {editPositionId ? (
+          {allowAccountSelection && !editPositionId && positionAccountOptions.length > 1 && (
+            <div>
+              <Label>{stockT('stocksPage.messages.accountName')}</Label>
+              <Select value={String(positionForm.account_id)} onValueChange={value => onAccountChange(Number(value))}>
+                <SelectTrigger aria-label={stockT('stocksPage.messages.accountName')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {positionAccountOptions.map(account => (
+                    <SelectItem key={account.id} value={String(account.id)}>{account.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+          {editPositionId || lockStockSelection ? (
             <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg bg-accent/30">
               <span className={`text-[9px] px-1.5 py-0.5 rounded ${marketBadge(positionForm.stock_market).style}`}>
                 {marketBadge(positionForm.stock_market).label}
