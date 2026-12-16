@@ -179,6 +179,7 @@ class ThsConsensusVendor(ConsensusVendor):
                 headers=_HEADERS,
                 encoding="gbk",
                 timeout=timeout,
+                min_interval_s=0.2,
                 log_label=f"同花顺一致预期 {symbol.code}",
                 symbol=symbol.code,
             )
