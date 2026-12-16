@@ -266,9 +266,10 @@ export const leftSideApi = {
   status: () => fetchAPI<LeftSideStatusResponse>('/strategy-lab/status'),
   snapshots: (offset = 0, limit = 100) => fetchAPI<{ items: LeftSideSnapshot[]; total: number; offset: number; limit: number }>(`/strategy-lab/snapshots?offset=${offset}&limit=${limit}`),
   refresh: () => fetchAPI<{ snapshot_id: string; status: string; reused: boolean }>('/strategy-lab/rankings/refresh', { method: 'POST' }),
-  rankings: (board: LeftSideBoard, snapshotId: string, offset = 0, limit = 30) => {
+  rankings: (board: LeftSideBoard, snapshotId: string, offset = 0, limit = 30, symbol = '') => {
     const query = new URLSearchParams({ board, offset: String(offset), limit: String(limit) })
     if (snapshotId) query.set('snapshot_id', snapshotId)
+    if (symbol) query.set('symbol', symbol)
     return fetchAPI<LeftSideRankingResponse>(`/strategy-lab/rankings?${query.toString()}`)
   },
   cancel: (snapshotId: string) => fetchAPI<{ snapshot_id: string; status: string; cancelled: boolean }>(`/strategy-lab/rankings/${encodeURIComponent(snapshotId)}/cancel`, { method: 'POST' }),

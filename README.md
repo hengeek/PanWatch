@@ -72,7 +72,8 @@ The screenshots below use the English interface; Simplified Chinese is available
 |---|---|
 | **Portfolio** | Manage multiple brokerage accounts, track holdings and P&L, and set trading styles. |
 | **AI research** | Follow technical, sentiment, news, and fundamentals analysis through debate, risk review, and a portfolio-manager decision. |
-| **Scheduled agents** | Run pre-market, intraday, and closing workflows on eligible exchange trading days using your configured schedules. |
+| **Scheduled agents** | Run pre-market, intraday, and closing workflows on configured exchange trading days. |
+| **Left-side strategy workspace** | Refresh A-share watchlists at 08:00 on trading days and automatically generate an AI report for up to 30 candidates. |
 | **Price alerts** | Combine conditions with AND/OR logic and configure cooldowns, daily limits, expiration, and notification channels. |
 | **Opportunities** | Review ranked candidates with entry levels, targets, and risk context. |
 | **Paper trading** | Simulate signal-based entries and exits, then track equity and performance. |
@@ -231,7 +232,7 @@ Select the brain icon beside a holding to start TradingAgents deep analysis. Fou
 
 ```bash
 # One-command development setup (recommended)
-make dev-api          # Backend with automatic venv/dependencies on :8000
+make dev-api          # Backend with automatic venv/dependencies (default :8000; .env PORT overrides)
 make dev-web          # Frontend with automatic pnpm install on :5183
 
 # Or start each service manually
@@ -242,7 +243,7 @@ python server.py                              # Backend on :8000
 cd frontend && pnpm install && pnpm dev       # Frontend on :5183
 ```
 
-The frontend development server runs at `http://localhost:5183` and proxies `/api` to `127.0.0.1:8000`.
+The frontend development server runs at `http://localhost:5183` and proxies `/api` to the backend port in the repository root `.env` (`PORT`, default `8000`).
 
 
 [Frontend UI conventions and checks](frontend/UI_GUIDELINES.md)

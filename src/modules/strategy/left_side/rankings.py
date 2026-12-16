@@ -875,7 +875,7 @@ def _collect_snapshot(snapshot_id: str, cancel_event: threading.Event | None = N
         _CANCEL_EVENTS.pop(snapshot_id, None)
 
 
-def start_snapshot() -> dict[str, Any]:
+def start_snapshot(*, trigger_source: str = "manual") -> dict[str, Any]:
     global _WORKER
     with _REFRESH_LOCK:
         db = SessionLocal()
@@ -892,12 +892,15 @@ def start_snapshot() -> dict[str, Any]:
                 db.commit()
 
             snapshot_id = str(uuid.uuid4())
+            parameters = dict(PARAMETERS)
+            if trigger_source and trigger_source != "manual":
+                parameters["trigger_source"] = trigger_source
             snapshot = LeftSideRankingSnapshot(
                 id=snapshot_id,
                 status="queued",
                 phase="queued",
                 message="等待后台计算",
-                parameters=dict(PARAMETERS),
+                parameters=parameters,
                 created_at=_now_utc_naive(),
                 updated_at=_now_utc_naive(),
                 lease_expires_at=_now_utc_naive() + timedelta(minutes=_SNAPSHOT_LEASE_MINUTES),

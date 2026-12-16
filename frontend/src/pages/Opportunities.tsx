@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, RefreshCw, Share2, Sparkles } from 'lucide-react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import {
   recommendationsApi,
   stocksApi,
@@ -12,7 +13,6 @@ import { Button } from '@panwatch/base-ui/components/ui/button'
 import { useTranslation } from 'react-i18next'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@panwatch/base-ui/components/ui/select'
 import { useLocalStorage } from '@/lib/utils'
-import StockInsightModal from '@panwatch/biz-ui/components/stock-insight-modal'
 import FactorWeightsPanel from '@/components/FactorWeightsPanel'
 import SignalScoreShareCard from '@/components/SignalScoreShareCard'
 
@@ -208,6 +208,8 @@ const regimeToneClass = (regime?: string) => {
 }
 
 export default function OpportunitiesPage() {
+  const navigate = useNavigate()
+  const location = useLocation()
   const { t } = useTranslation('configuration')
   const oppT = t as unknown as (key: string, options?: Record<string, unknown>) => string
   const [loading, setLoading] = useState(false)
@@ -226,22 +228,17 @@ export default function OpportunitiesPage() {
   const [minScore, setMinScore] = useLocalStorage('panwatch_opportunities_min_score_v3', DEFAULT_FILTERS.minScore)
   const [snapshotDate, setSnapshotDate] = useState('')
 
-  const [insightOpen, setInsightOpen] = useState(false)
-  const [insightSymbol, setInsightSymbol] = useState('')
-  const [insightMarket, setInsightMarket] = useState('CN')
-  const [insightName, setInsightName] = useState<string | undefined>(undefined)
-  const [insightHasPosition, setInsightHasPosition] = useState(false)
-
   // 个股 AI 评分分享卡:当前分享的信号
   const [shareSignal, setShareSignal] = useState<StrategySignalItem | null>(null)
 
-  const openInsight = useCallback((item: StrategySignalItem) => {
-    setInsightSymbol(item.stock_symbol)
-    setInsightMarket(item.stock_market || 'CN')
-    setInsightName(item.stock_name)
-    setInsightHasPosition(!!item.is_holding_snapshot)
-    setInsightOpen(true)
-  }, [])
+  const openSignalDetail = useCallback((item: StrategySignalItem) => {
+    const query = new URLSearchParams({ signal: String(item.id), snapshot: item.snapshot_date })
+    const marketCode = encodeURIComponent(item.stock_market || 'CN')
+    const symbol = encodeURIComponent(item.stock_symbol)
+    navigate(`/opportunities/stock/${marketCode}/${symbol}?${query.toString()}`, {
+      state: { signal: item, from: `${location.pathname}${location.search}` },
+    })
+  }, [location.pathname, location.search, navigate])
 
   const loadWatchlist = useCallback(async () => {
     try {
@@ -716,7 +713,7 @@ export default function OpportunitiesPage() {
             : oppT(`opportunities.sourcePools.${item.source_pool || 'watchlist'}`, { defaultValue: oppT('opportunities.watchPoolShort') })
           return (
             <div key={stateKey} className={`card p-4 transition-colors ${toneClass(item)}`}>
-              <button className="w-full text-left" onClick={() => openInsight(item)}>
+              <button className="w-full text-left" onClick={() => openSignalDetail(item)}>
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-[15px] font-semibold truncate">{item.stock_name || item.stock_symbol}</div>
@@ -825,15 +822,6 @@ export default function OpportunitiesPage() {
           <FactorWeightsPanel />
         </div>
       </details>
-
-      <StockInsightModal
-        open={insightOpen}
-        onOpenChange={setInsightOpen}
-        symbol={insightSymbol}
-        market={insightMarket}
-        stockName={insightName}
-        hasPosition={insightHasPosition}
-      />
 
       {shareSignal && (
         <SignalScoreShareCard

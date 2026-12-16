@@ -19,6 +19,7 @@ import { useToast } from '@panwatch/base-ui/components/ui/toast'
 import { useTranslation } from 'react-i18next'
 import { useMarketColors } from '@/hooks/use-market-colors'
 import { marketColorWithAlpha, marketDirection, marketSignTextClass } from '@/lib/market-colors'
+import StockAnalysisLink from '@/components/StockAnalysisLink'
 
 function formatCurrency(v: number, locale = 'zh-CN') {
   return v.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -581,7 +582,7 @@ export default function PaperTradingPage() {
                 {positions.map(p => (
                   <tr key={p.id} className="border-b border-border/50 hover:bg-accent/30">
                     <td className="py-2 pr-3">
-                      <div className="font-medium">{p.stock_name || p.stock_symbol}</div>
+                      <div className="font-medium"><StockAnalysisLink symbol={p.stock_symbol} market={p.stock_market} name={p.stock_name || p.stock_symbol} hasPosition className="hover:text-primary hover:underline underline-offset-2">{p.stock_name || p.stock_symbol}</StockAnalysisLink></div>
                       <div className="text-xs text-muted-foreground">{p.stock_symbol} · {p.stock_market}</div>
                     </td>
                     <td className="text-right py-2 px-2">{p.entry_price.toFixed(2)}</td>
@@ -654,7 +655,7 @@ export default function PaperTradingPage() {
                     {trades.map(t => (
                       <tr key={t.id} className="border-b border-border/50 hover:bg-accent/30">
                         <td className="py-2 pr-3">
-                          <div className="font-medium">{t.stock_name || t.stock_symbol}</div>
+                          <div className="font-medium"><StockAnalysisLink symbol={t.stock_symbol} market={t.stock_market} name={t.stock_name || t.stock_symbol} className="hover:text-primary hover:underline underline-offset-2">{t.stock_name || t.stock_symbol}</StockAnalysisLink></div>
                           <div className="text-xs text-muted-foreground">{t.stock_symbol} · {t.stock_market}</div>
                         </td>
                         <td className="text-right py-2 px-2">{t.entry_price.toFixed(2)}</td>

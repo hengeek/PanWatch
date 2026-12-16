@@ -26,6 +26,7 @@ import {
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { useTranslation } from 'react-i18next'
 import DiscoveryPanel from '@/components/DiscoveryPanel'
+import StockAnalysisLink from '@/components/StockAnalysisLink'
 import Sparkline from '@/components/Sparkline'
 import BenchChart from '@/components/BenchChart'
 import { formatNumber } from '@/i18n/format'
@@ -535,7 +536,7 @@ export default function DashboardPage() {
                   >
                     <span className={`shrink-0 rounded px-1 text-[9px] ${badge.cls}`}>{badge.label}</span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px] font-medium">{it.name || it.symbol}</div>
+                      <div className="truncate text-[13px] font-medium">{it.symbol ? <StockAnalysisLink symbol={it.symbol} market={it.market || 'CN'} name={it.name} hasPosition={it.type === 'holding'} className="hover:text-primary hover:underline underline-offset-2">{it.name || it.symbol}</StockAnalysisLink> : (it.name || it.symbol)}</div>
                       {it.why && <div className="truncate text-[11px] text-muted-foreground">{it.why}</div>}
                     </div>
                     <span className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] ${pctChipCls(it.change_pct)}`}>
@@ -673,7 +674,7 @@ export default function DashboardPage() {
                         />
                       </div>
                       <span className="w-28 shrink-0 truncate text-right text-[11px]">
-                        {item.name} <span className={`font-mono ${moveColor(item.contribution_pct)}`}>{pct(item.contribution_pct)}</span>
+                        <StockAnalysisLink symbol={item.symbol} market={item.market} name={item.name} hasPosition className="hover:text-primary hover:underline underline-offset-2">{item.name}</StockAnalysisLink> <span className={`font-mono ${moveColor(item.contribution_pct)}`}>{pct(item.contribution_pct)}</span>
                       </span>
                     </div>
                   )
@@ -737,7 +738,7 @@ export default function DashboardPage() {
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-[13px] font-medium">{o.stock_name || o.stock_symbol}</span>
+                        <StockAnalysisLink symbol={o.stock_symbol} market={o.stock_market} name={o.stock_name || o.stock_symbol} signalId={o.id} signal={o} snapshotId={o.snapshot_date} className="truncate text-[13px] font-medium hover:text-primary hover:underline underline-offset-2">{o.stock_name || o.stock_symbol}</StockAnalysisLink>
                         {o.action_label && <span className="rounded bg-primary/10 px-1 text-[9px] text-primary">{opportunityActionLabel(o.action, o.action_label)}</span>}
                       </div>
                       {(o.signal || o.reason) && <div className="truncate text-[11px] text-muted-foreground">{o.signal || o.reason}</div>}

@@ -208,6 +208,8 @@ def get_strategy_signal_list(
     holding: str = Query("", description="持仓过滤: held/unheld/all"),
     strategy_code: str = Query("", description="策略代码"),
     risk_level: str = Query("", description="风险等级: low/medium/high/all"),
+    signal_id: int = Query(0, ge=0, description="按信号快照 ID 精确查询"),
+    stock_symbol: str = Query("", description="按股票代码筛选"),
     include_payload: bool = Query(False, description="是否返回完整 payload（默认否，提升性能）"),
 ):
     result = list_strategy_signals(
@@ -220,6 +222,8 @@ def get_strategy_signal_list(
         holding=holding,
         strategy_code=strategy_code,
         risk_level=risk_level,
+        signal_id=signal_id,
+        stock_symbol=stock_symbol,
         include_payload=include_payload,
     )
     # Phase 3: 注入 1-10 可解释评分 + 正负因子拆解

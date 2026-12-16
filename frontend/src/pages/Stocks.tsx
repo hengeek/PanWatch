@@ -35,6 +35,7 @@ import { marketSignTextClass } from '@/lib/market-colors'
 import { parseAssistantPortfolioTarget } from '@/lib/assistant-navigation'
 import { useGuidedTour } from '@/components/onboarding/GuidedTour'
 import FirstAnalysis from '@/components/onboarding/FirstAnalysis'
+import StockAnalysisLink from '@/components/StockAnalysisLink'
 
 import type { AgentResult, StockAgentInfo, Stock, Account, AgentConfig, SchedulePreview, SearchResult, QuoteRequestItem, StockForm, AccountForm, PositionForm, PoolSuggestion, NewsItem, PriceAlertRuleSummary } from '@/components/portfolio/types'
 import { AccountDialog } from '@/components/portfolio/AccountDialog'
@@ -1769,13 +1770,10 @@ export default function StocksPage() {
                                     <span className="font-mono text-[12px] font-semibold text-foreground">
                                       {pos.symbol}
                                     </span>
-                                    <button
-                                      className="ml-1.5 text-[12px] text-muted-foreground hover:text-primary"
-                                      onClick={() => openStockDetail(pos.symbol, pos.market, pos.name, true)}
-                                    >
+                                    <StockAnalysisLink symbol={pos.symbol} market={pos.market} name={pos.name} hasPosition assetType={pos.asset_type} className="ml-1.5 text-[12px] text-muted-foreground hover:text-primary hover:underline underline-offset-2">
                                       {pos.name}
                                       {pos.asset_type === 'etf' && <Badge variant="secondary" className="ml-1">{stockT('stocksPage.assetTypes.etf')}</Badge>}
-                                    </button>
+                                    </StockAnalysisLink>
                                     {(() => {
                                       const { suggestion, kline } = getSuggestionForStock(pos.symbol, pos.market)
                                       return (suggestion || kline) ? (
@@ -1939,13 +1937,10 @@ export default function StocksPage() {
                                   <span className="shrink-0 font-mono text-[12px] font-semibold text-foreground">
                                     {pos.symbol}
                                   </span>
-                                  <button
-                                    className="text-[12px] text-muted-foreground hover:text-primary truncate"
-                                    onClick={() => openStockDetail(pos.symbol, pos.market, pos.name, true)}
-                                  >
+                                  <StockAnalysisLink symbol={pos.symbol} market={pos.market} name={pos.name} hasPosition assetType={pos.asset_type} className="text-[12px] text-muted-foreground hover:text-primary hover:underline underline-offset-2 truncate">
                                     {pos.name}
                                     {pos.asset_type === 'etf' && <Badge variant="secondary" className="ml-1">{stockT('stocksPage.assetTypes.etf')}</Badge>}
-                                  </button>
+                                  </StockAnalysisLink>
                                   {pos.trading_style && (
                                     <span className={`shrink-0 text-[9px] px-1 py-0.5 rounded ${pos.trading_style === 'short' ? 'bg-rose-500/10 text-rose-600' : pos.trading_style === 'long' ? 'bg-blue-500/10 text-blue-600' : 'bg-amber-500/10 text-amber-600'}`}>
                                       {pos.trading_style === 'short' ? stockT('stocksPage.messages.shortStyleLabel') : pos.trading_style === 'long' ? stockT('stocksPage.messages.longStyleLabel') : stockT('stocksPage.messages.swingStyleLabel')}
@@ -2176,13 +2171,15 @@ export default function StocksPage() {
                           >
                             {stock.symbol}
                           </button>
-                          <button
-                            className="text-[12px] text-muted-foreground truncate hover:text-primary"
-                            onClick={(e) => { e.stopPropagation(); if (tour?.active && tour.step === 'stock') { void tour.selectStock(stock.id); return }; openStockDetail(stock.symbol, stock.market, stock.name, false) }}
-                          >
+                          <StockAnalysisLink symbol={stock.symbol} market={stock.market} name={stock.name} assetType={stock.asset_type} className="text-[12px] text-muted-foreground truncate hover:text-primary hover:underline underline-offset-2" onClick={(event) => {
+                            if (tour?.active && tour.step === 'stock') {
+                              event.preventDefault()
+                              void tour.selectStock(stock.id)
+                            }
+                          }}>
                             {stock.name}
                             {stock.asset_type === 'etf' && <Badge variant="secondary" className="ml-1">{stockT('stocksPage.assetTypes.etf')}</Badge>}
-                          </button>
+                          </StockAnalysisLink>
                         </div>
                       </div>
                       <div className="text-right">

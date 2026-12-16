@@ -6,6 +6,12 @@ import { ResearchProcessGraph } from './ResearchProcessGraph'
 import { ResearchEvidenceBoard } from './ResearchEvidenceBoard'
 import { AiSuggestionBadge } from '@panwatch/biz-ui/components/ai-suggestion-badge'
 import type { SuggestionStateInput } from '@panwatch/biz-ui/components/suggestion-action'
+import StockAnalysisLink from '@/components/StockAnalysisLink'
+
+function stockTarget(stockKey: string) {
+  const [market = 'CN', symbol = stockKey] = stockKey.includes(':') ? stockKey.split(':', 2) : ['CN', stockKey]
+  return { market, symbol }
+}
 
 export interface ProcessItem {
   id?: string; role?: string; group?: string; epoch?: number; verdict?: string; active?: boolean
@@ -36,13 +42,16 @@ function ActionSummary({ report }: { report: ResearchReportData }) {
   return <section aria-label={t('p4.history.actionSummary')} className="space-y-3 rounded-xl border-2 border-primary/20 bg-primary/5 p-3 md:p-4">
     <h2 className="text-base font-semibold">{t('p4.history.actionSummary')}</h2>
     <p className="text-xs text-muted-foreground">{report.runtime?.as_of} · {t('p4.history.conditionalNotice')}</p>
-    {report.actions?.map(item => <article key={item.stock_key} className="min-w-0 space-y-2 rounded-lg border border-border/60 bg-card p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">{item.stock_name}<span className="ml-2 text-xs font-normal text-muted-foreground">{item.stock_key}</span></h3><AiSuggestionBadge {...item} size="lg" /></div>
+    {report.actions?.map(item => {
+      const target = stockTarget(item.stock_key)
+      return <article key={item.stock_key} className="min-w-0 space-y-2 rounded-lg border border-border/60 bg-card p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold"><StockAnalysisLink {...target} name={item.stock_name}>{item.stock_name}</StockAnalysisLink><span className="ml-2 text-xs font-normal text-muted-foreground">{item.stock_key}</span></h3><AiSuggestionBadge {...item} size="lg" /></div>
       <p className="text-xs text-muted-foreground">{t(`p4.history.outlooks.${item.outlook}`, { defaultValue: item.outlook || '' })}{item.confidence != null && ` · ${Math.round(item.confidence * 100)}%`}</p>
       <div className="text-sm leading-6"><span className="font-medium">{t('p4.history.actionTriggers')}：</span>{item.triggers.length ? item.triggers.join('；') : t('p4.history.noTriggers')}</div>
       {item.invalidations.length > 0 && <p className="text-xs leading-5 text-muted-foreground">{t('p4.history.actionInvalidations')}：{item.invalidations.join('；')}</p>}
       {item.execution_status === 'blocked' ? <p className="break-words text-xs leading-5 text-muted-foreground">{t('p4.history.orderRestrictions')}：{item.execution_constraints?.map(value => t(`p4.history.constraints.${value}`, { defaultValue: value })).join('；')}</p> : <p className="text-xs text-muted-foreground">{t(item.execution_status === 'not_applicable' ? 'p4.history.noOrder' : 'p4.history.confirmBeforeOrder')}</p>}
-    </article>)}
+    </article>
+    })}
   </section>
 }
 

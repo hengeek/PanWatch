@@ -16,6 +16,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { useLocalStorage } from '@/lib/utils'
 import { useTranslation } from 'react-i18next'
 import { marketSignTextClass } from '@/lib/market-colors'
+import StockAnalysisLink from '@/components/StockAnalysisLink'
 
 interface Props {
   monitorStocks: DashboardMonitorStock[]
@@ -323,7 +324,7 @@ export default function DiscoveryPanel({ monitorStocks, portfolioSummary: portfo
                       title={tr('openStockTitle')}
                     >
                       <div className="min-w-0">
-                        <div className="truncate text-[13px] font-medium text-foreground">{s.name}</div>
+                        <div className="truncate text-[13px] font-medium text-foreground"><StockAnalysisLink symbol={s.symbol} market={s.market || discoverMarket} name={s.name} className="hover:text-primary hover:underline underline-offset-2">{s.name}</StockAnalysisLink></div>
                         <div className="font-mono text-[11px] text-muted-foreground">{s.market || discoverMarket}:{s.symbol}</div>
                         {reasons && reasons.length > 0 && (
                           <div className="mt-0.5 truncate text-[10px] text-muted-foreground">{reasons.join(' · ')}</div>
@@ -365,7 +366,7 @@ export default function DiscoveryPanel({ monitorStocks, portfolioSummary: portfo
                     className="flex cursor-pointer items-center justify-between gap-3 rounded-xl bg-accent/20 p-3 text-left transition-colors hover:bg-accent/35"
                   >
                     <div className="min-w-0">
-                      <div className="truncate text-[13px] font-medium text-foreground">{s.name}</div>
+                      <div className="truncate text-[13px] font-medium text-foreground"><StockAnalysisLink symbol={s.symbol} market={s.market || 'CN'} name={s.name} className="hover:text-primary hover:underline underline-offset-2">{s.name}</StockAnalysisLink></div>
                       <div className="font-mono text-[11px] text-muted-foreground">{s.symbol}</div>
                     </div>
                     <div className="text-right">

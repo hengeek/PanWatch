@@ -33,7 +33,7 @@ FastAPI 应用（server.py → src/bootstrap）
 |---|---|
 | `server.py` | 进程入口：初始化数据库、调度器、通知和 FastAPI 应用，启动 Uvicorn |
 | `src/bootstrap/application.py` | 唯一创建 `FastAPI` 实例并注册 router 的位置 |
-| `src/modules/` | assistant、automation、market、portfolio、research、strategy、paper_trading、reporting、administration、notifications |
+| `src/modules/` | assistant、automation、market、portfolio、research、strategy（含左侧策略每日任务）、paper_trading、reporting、administration、notifications |
 | `src/platform/` | persistence、ai、marketdata、events、scheduling、notifications、observability、runtime |
 | `src/web/` | 跨模块复用的 HTTP 中间件与响应包装 |
 | `packages/marketdata` | 多市场行情抓取、数据源主备故障转移、类型化行情值对象 |
@@ -88,6 +88,18 @@ AgentScheduler
   → 行情、新闻、上下文与模型调用
   → 运行记录 + 通知渠道
 ```
+
+### 左侧策略每日任务
+
+```text
+LeftSideStrategyScheduler（应用时区 08:00）
+  → 中国交易日历过滤
+  → 左侧观察榜全市场快照
+  → 成功/部分成功后生成前 30 个候选的 AI 报告
+  → 快照与报告保存在左侧策略现有记录中
+```
+
+该任务仅生成研究材料，不自动批准计划、执行模拟盘或发送通知。
 
 ### 行情与提醒
 

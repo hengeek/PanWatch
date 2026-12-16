@@ -1,7 +1,7 @@
 export const leftSide = {
   brand: 'PANWATCH · 研究工作台',
   title: '左侧策略工作台',
-  subtitle: '低位与回撤观察榜 · 独立研究快照',
+  subtitle: '低位与回撤观察榜 · 每个 A 股交易日 08:00（应用时区）自动刷新并生成 AI 报告',
   refresh: '刷新观察榜',
   refreshing: '正在计算',
   cancelTask: '取消计算',

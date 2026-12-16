@@ -7,6 +7,8 @@
 | 文档 | 内容 |
 |---|---|
 | [产品目标](product/vision.md) | 目标用户、产品目标、范围与成功标准 |
+| [机会页评分与筛选逻辑](product/opportunities.md) | 候选来源、评分、准入、组合限制、页面筛选与刷新 |
+| [左侧策略观察与交易流程](product/left-side-strategy.md) | 左侧榜单、低位指标、人工核验、计划审批、模拟和回测 |
 | [助手能力](assistant-capabilities.md) / [中文](assistant-capabilities.zh-CN.md) | 导航级助手的能力与边界 |
 | [TradingAgents 流程](tradingagents-flow.md) / [English](tradingagents-flow.en.md) | 多 Agent 深度分析流程 |
 | [时区策略](timezones.md) / [中文](timezones.zh-CN.md) | 调度、展示与到期时间的时区规则 |

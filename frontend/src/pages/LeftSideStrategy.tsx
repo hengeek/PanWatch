@@ -3,6 +3,7 @@ import { Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, CheckCircle2, Cl
 import { leftSideApi, type LeftSideBoard, type LeftSideRankingItem, type LeftSideSnapshot, type LeftSideStatusResponse } from '@panwatch/api'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import LeftSideOperations from './LeftSideOperations'
+import StockAnalysisLink from '@/components/StockAnalysisLink'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@panwatch/base-ui/components/ui/select'
 import { useTranslation } from 'react-i18next'
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
@@ -47,6 +48,7 @@ export default function LeftSideStrategyPage() {
   const [status, setStatus] = useState<LeftSideStatusResponse | null>(null)
   const [snapshots, setSnapshots] = useState<LeftSideSnapshot[]>([])
   const [selectedSnapshotId, setSelectedSnapshotId] = useState('')
+  const [followLatestSnapshot, setFollowLatestSnapshot] = useState(true)
   const [board, setBoard] = useState<LeftSideBoard>('low_composite')
   const [offset, setOffset] = useState(0)
   const [items, setItems] = useState<LeftSideRankingItem[]>([])
@@ -64,12 +66,14 @@ export default function LeftSideStrategyPage() {
       const [next, history] = await Promise.all([leftSideApi.status(), leftSideApi.snapshots()])
       setStatus(next)
       setSnapshots(history.items || [])
-      setSelectedSnapshotId(current => current || next.latest_completed?.snapshot_id || '')
+      setSelectedSnapshotId(current => followLatestSnapshot
+        ? next.latest_completed?.snapshot_id || current
+        : current || next.latest_completed?.snapshot_id || '')
       setStatusError('')
     } catch (error) {
       setStatusError(error instanceof Error ? error.message : tr('failed'))
     }
-  }, [tr])
+  }, [followLatestSnapshot, tr])
 
   useEffect(() => {
     void refreshStatus()
@@ -174,7 +178,11 @@ export default function LeftSideStrategyPage() {
                 <div className="mt-1 font-mono text-sm text-white">{activeSnapshot.signal_date || '—'}</div>
               </div>
             )}
-            <Select value={snapshotId || 'none'} onValueChange={value => setSelectedSnapshotId(value === 'none' ? '' : value)}>
+            <Select value={snapshotId || 'none'} onValueChange={value => {
+              const nextId = value === 'none' ? '' : value
+              setSelectedSnapshotId(nextId)
+              setFollowLatestSnapshot(!nextId || nextId === status?.latest_completed?.snapshot_id)
+            }}>
               <SelectTrigger aria-label={tr('historySnapshot')} className="h-11 w-full min-w-[220px] border-white/15 bg-white/[0.06] text-white sm:w-auto">
                 <SelectValue placeholder={tr('historySnapshot')} />
               </SelectTrigger>
@@ -292,7 +300,7 @@ export default function LeftSideStrategyPage() {
           <p>{tr('riskFilterHint')}</p>
           {riskExclusions.length > 0 && <details className="mt-2 rounded-lg border border-border/60 p-3">
             <summary className="cursor-pointer">{tr('riskFilterCount', { count: riskExclusions.length })}</summary>
-            <ul className="mt-2 space-y-1">{riskExclusions.map(item => <li key={item.symbol}>{item.symbol} {item.name} · {item.reasons.join('；')}</li>)}</ul>
+            <ul className="mt-2 space-y-1">{riskExclusions.map(item => <li key={item.symbol}>{item.symbol} <StockAnalysisLink symbol={item.symbol} name={item.name} source="left-side" snapshotId={snapshotId} board={board}>{item.name}</StockAnalysisLink> · {item.reasons.join('；')}</li>)}</ul>
           </details>}
         </div>
         {!status?.latest_completed && !isRunning ? (
@@ -339,7 +347,7 @@ export default function LeftSideStrategyPage() {
                     <tr key={item.symbol} className="transition-colors hover:bg-accent/20">
                       <td className="px-4 py-3.5 font-mono text-muted-foreground sm:px-6">{String(item.rank).padStart(2, '0')}</td>
                       <td className="px-4 py-3.5">
-                        <div className="font-semibold text-foreground">{item.name}</div>
+                        <div className="font-semibold text-foreground"><StockAnalysisLink symbol={item.symbol} name={item.name} source="left-side" snapshotId={snapshotId} board={board} rank={item.rank}>{item.name}</StockAnalysisLink></div>
                         <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">{item.symbol}</div>
                       </td>
                       <td className="px-4 py-3.5 text-right font-mono">{fmt(item.signal_close, 2)}</td>
@@ -389,6 +397,7 @@ export default function LeftSideStrategyPage() {
       </section>
 
       <LeftSideOperations
+        board={board}
         snapshotId={snapshotId}
         snapshot={selectedSnapshot}
         candidates={items}

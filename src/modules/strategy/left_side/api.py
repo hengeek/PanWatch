@@ -169,6 +169,7 @@ def get_rankings(
     snapshot_id: str = Query(""),
     offset: int = Query(0, ge=0),
     limit: int = Query(30, ge=1, le=100),
+    symbol: str = Query("", description="按股票代码筛选单只标的"),
     db: Session = Depends(get_db),
 ):
     if board not in rankings.BOARDS:
@@ -194,6 +195,9 @@ def get_rankings(
     column = getattr(LeftSideRankingItem, metric)
     query, risk_exclusions = rankings.visible_ranking_query(db, snapshot.id)
     query = query.filter(column.is_not(None))
+    stock_symbol = (symbol or "").strip().upper()
+    if stock_symbol:
+        query = query.filter(LeftSideRankingItem.symbol == stock_symbol)
     total = query.count()
     ordered = query.order_by(
         column.desc() if direction == "desc" else column.asc(),

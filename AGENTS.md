@@ -35,7 +35,7 @@ PanWatch 是自托管 AI 股票监控与研究平台。后端为 FastAPI 模块�
 ```bash
 make help              # 查看全部开发命令
 make setup-backend     # 创建 .venv 并安装后端依赖
-make dev-api           # 启动后端（:8000）
+make dev-api           # 启动后端（默认 :8000；根目录 .env 的 PORT 可覆盖）
 make dev-web           # 安装前端依赖并启动前端（:5183）
 make check             # 后端编译检查、前端 UI/i18n/市场色检查、git diff --check
 make test              # 后端 pytest（默认不实际发送通知）

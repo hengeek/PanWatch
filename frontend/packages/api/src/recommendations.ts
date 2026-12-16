@@ -405,6 +405,8 @@ export const recommendationsApi = {
     holding?: 'held' | 'unheld' | 'all'
     strategy_code?: string
     risk_level?: 'low' | 'medium' | 'high' | 'all'
+    signal_id?: number
+    stock_symbol?: string
     include_payload?: boolean
     timeoutMs?: number
   }) => {
@@ -418,6 +420,8 @@ export const recommendationsApi = {
     appendQuery(q, 'holding', params?.holding)
     appendQuery(q, 'strategy_code', params?.strategy_code)
     appendQuery(q, 'risk_level', params?.risk_level)
+    appendQuery(q, 'signal_id', params?.signal_id)
+    appendQuery(q, 'stock_symbol', params?.stock_symbol)
     appendQuery(q, 'include_payload', params?.include_payload)
     const qs = q.toString()
     return fetchAPI<StrategySignalsResponse>(

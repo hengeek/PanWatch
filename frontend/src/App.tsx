@@ -23,6 +23,7 @@ const {
   DashboardPage,
   GettingStartedPage,
   OpportunitiesPage,
+  OpportunityStockAnalysisPage,
   StocksPage,
   AgentsPage,
   SettingsPage,
@@ -305,6 +306,7 @@ function App() {
             <Routes>
               <Route path="/" element={<DashboardPage />} />
               <Route path="/getting-started" element={<GettingStartedPage />} />
+              <Route path="/opportunities/stock/:market/:symbol" element={<OpportunityStockAnalysisPage />} />
               <Route path="/opportunities" element={<OpportunitiesPage />} />
               <Route path="/portfolio" element={<StocksPage />} />
               <Route path="/agents" element={<AgentsPage />} />

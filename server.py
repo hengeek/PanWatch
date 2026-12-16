@@ -32,6 +32,7 @@ from src.modules.market.event_alert_scheduler import EventAlertScheduler
 from src.modules.market.price_alert_scheduler import PriceAlertScheduler
 from src.modules.paper_trading.paper_trading_scheduler import PaperTradingScheduler
 from src.modules.research.context_scheduler import ContextMaintenanceScheduler
+from src.modules.strategy.left_side.scheduler import LeftSideStrategyScheduler
 from src.modules.automation.agent_runs import record_agent_run
 from src.platform.observability.log_context import install_log_record_factory, log_context
 from src.modules.automation.agent_catalog import (
@@ -54,6 +55,7 @@ price_alert_scheduler: PriceAlertScheduler | None = None
 event_alert_scheduler: EventAlertScheduler | None = None
 paper_trading_scheduler: PaperTradingScheduler | None = None
 context_maintenance_scheduler: ContextMaintenanceScheduler | None = None
+left_side_strategy_scheduler: LeftSideStrategyScheduler | None = None
 
 
 def apply_proxy_env(proxy: str | None) -> None:
@@ -1684,7 +1686,7 @@ async def lifespan(app):
     except Exception as e:
         logger.warning(f"交易日历预热调度失败: {e}")
 
-    global scheduler, price_alert_scheduler, event_alert_scheduler, paper_trading_scheduler, context_maintenance_scheduler
+    global scheduler, price_alert_scheduler, event_alert_scheduler, paper_trading_scheduler, context_maintenance_scheduler, left_side_strategy_scheduler
     scheduler = build_scheduler()
     scheduler.start()
     logger.info("Agent 调度器已启动")
@@ -1728,6 +1730,12 @@ async def lifespan(app):
         logger.info("上下文维护调度器已启动")
     except Exception as e:
         logger.error(f"上下文维护调度器启动失败: {e}")
+    try:
+        settings = Settings()
+        left_side_strategy_scheduler = LeftSideStrategyScheduler(timezone=settings.app_timezone)
+        left_side_strategy_scheduler.start()
+    except Exception as e:
+        logger.error(f"左侧策略定时任务启动失败: {e}")
     # MCP 调用日志保留期清理:每日 04:00 清理超期审计记录
     try:
         register_mcp_log_cleanup(scheduler)
@@ -1754,6 +1762,8 @@ async def lifespan(app):
         if context_maintenance_scheduler:
             context_maintenance_scheduler.shutdown()
             logger.info("上下文维护调度器已关闭")
+        if left_side_strategy_scheduler:
+            left_side_strategy_scheduler.shutdown()
 
 
 # 模块级 app 实例，供 uvicorn reload 使用

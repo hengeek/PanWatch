@@ -11,6 +11,7 @@ import PriceAlertFormDialog, { type AlertConditionItem, type PriceAlertFormState
 import EventAlertsPanel from '@/components/price-alerts/EventAlertsPanel'
 import { useGuidedTour } from '@/components/onboarding/GuidedTour'
 import { getCurrentLocale } from '@/i18n'
+import StockAnalysisLink from '@/components/StockAnalysisLink'
 
 interface Delivery {
   id: number
@@ -388,7 +389,7 @@ export default function PriceAlertsPage() {
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-[14px] font-semibold">{r.name || `${r.stock_name} ${alertT('title')}`}</span>
+                    <StockAnalysisLink symbol={r.stock_symbol} market={r.market} name={r.stock_name} className="text-[14px] font-semibold hover:text-primary hover:underline underline-offset-2">{r.name || `${r.stock_name} ${alertT('title')}`}</StockAnalysisLink>
                     <span className="text-[11px] px-2 py-0.5 rounded bg-accent/50 text-muted-foreground">{r.market}:{r.stock_symbol}</span>
                     <span className={`text-[11px] px-2 py-0.5 rounded ${r.enabled ? 'bg-emerald-500/15 text-emerald-500' : 'bg-muted text-muted-foreground'}`}>{r.enabled ? alertT('enabled') : alertT('paused')}</span>
                   </div>

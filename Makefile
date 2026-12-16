@@ -1,7 +1,7 @@
 .PHONY: help setup-backend dev-api dev-web build check test test-notify verify eval doctor install-hooks clean-venv
 
 # 端口约定：
-#   - 后端：:8000（Docker / 本地 dev 统一，避免存量用户升级困惑）
+#   - 后端默认 :8000；本地开发可在根目录 .env 用 PORT 覆盖（Docker 默认仍为 :8000）
 #   - 前端：:5183（与 BeeCount-Cloud 的 :5173 错开避免冲突）
 
 ifneq ($(filter Windows_NT,$(OS)),)
@@ -23,7 +23,7 @@ endif
 help:
 	@echo "PanWatch 开发命令:"
 	@echo "  make setup-backend   创建 venv 并安装后端依赖"
-	@echo "  make dev-api         启动后端（:8000，自动 setup-backend）"
+	@echo "  make dev-api         启动后端（默认 :8000；可用 .env 的 PORT 覆盖）"
 	@echo "  make dev-web         启动前端（:5183，自动 pnpm install）"
 	@echo "  make check           后端编译 + 前端 UI/i18n/市场色 + 空白符检查"
 	@echo "  make test            跑全部单测（默认不发通知）"
@@ -49,7 +49,7 @@ else
 	@if [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; fi
 endif
 
-# server.py 内部已经用 uvicorn.run(host=0.0.0.0, port=8000, reload=True) 启动。
+# server.py 从 Settings.port 读取监听端口；本地开发可由 .env 的 PORT 覆盖默认值。
 dev-api: setup-backend
 ifeq ($(WINDOWS),1)
 	@set "DEV_RELOAD=1" && $(VENV_PYTHON) server.py

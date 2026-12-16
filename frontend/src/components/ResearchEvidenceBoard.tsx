@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@panwatch/base-ui/components/ui/select'
 import { markdownClass, type EvidenceItem } from './ResearchReport'
+import StockAnalysisLink from '@/components/StockAnalysisLink'
 
 export function ResearchEvidenceBoard({ items }: { items: EvidenceItem[] }) {
   const { t } = useTranslation('configuration')
@@ -28,8 +29,11 @@ export function ResearchEvidenceBoard({ items }: { items: EvidenceItem[] }) {
       </div>
     </div>
     <div className="grid min-w-0 gap-3 xl:grid-cols-2">
-      {filtered.map((item, index) => <article key={item.id || index} className="min-w-0 space-y-2 rounded-xl border border-border/60 bg-background/60 p-3">
-        <h3 className="break-words text-sm font-semibold">{item.stock_name ? `${item.stock_name} · ${item.domain_label}` : item.title}</h3>
+      {filtered.map((item, index) => {
+        const [market = 'CN', symbol = item.stock_key || ''] = item.stock_key?.includes(':') ? item.stock_key.split(':', 2) : ['CN', item.stock_key || '']
+        const hasStockTarget = !!item.stock_key && item.stock_key !== '*' && !!symbol
+        return <article key={item.id || index} className="min-w-0 space-y-2 rounded-xl border border-border/60 bg-background/60 p-3">
+        <h3 className="break-words text-sm font-semibold">{item.stock_name ? <>{hasStockTarget ? <StockAnalysisLink symbol={symbol} market={market} name={item.stock_name}>{item.stock_name}</StockAnalysisLink> : item.stock_name} · {item.domain_label}</> : item.title}</h3>
         {item.stock_key && <p className="text-[11px] text-muted-foreground">{item.stock_key} · {item.providers?.join(' / ')}<br />{item.captured_at}</p>}
         <div className={markdownClass}><ReactMarkdown>{expanded || !item.summary ? item.content : item.summary}</ReactMarkdown></div>
         {!expanded && item.summary && !!item.items?.length && <ul className="space-y-2 text-xs">{item.items.slice(0, 3).map((news, i) => <li key={i}>
@@ -37,7 +41,8 @@ export function ResearchEvidenceBoard({ items }: { items: EvidenceItem[] }) {
           <p className="mt-1 break-words text-[11px] text-muted-foreground">{news.source} · {news.time}</p>
         </li>)}</ul>}
         {!expanded && (item.items?.length || 0) > 3 && <p className="text-xs text-muted-foreground">{t('p4.history.moreEvidence', { count: item.items!.length - 3 })}</p>}
-      </article>)}
+      </article>
+      })}
     </div>
     {!filtered.length && <p className="py-6 text-center text-muted-foreground">{t('p4.history.noEvidence')}</p>}
   </section>

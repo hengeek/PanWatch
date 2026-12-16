@@ -1468,6 +1468,8 @@ def list_strategy_signals(
     holding: str = "",
     strategy_code: str = "",
     risk_level: str = "",
+    signal_id: int = 0,
+    stock_symbol: str = "",
     include_payload: bool = False,
 ) -> dict:
     ensure_strategy_catalog()
@@ -1485,6 +1487,11 @@ def list_strategy_signals(
             return {"snapshot_date": "", "count": 0, "items": []}
 
         q = db.query(StrategySignalRun).filter(StrategySignalRun.snapshot_date == snapshot)
+        if int(signal_id or 0) > 0:
+            q = q.filter(StrategySignalRun.id == int(signal_id))
+        symbol = (stock_symbol or "").strip().upper()
+        if symbol:
+            q = q.filter(StrategySignalRun.stock_symbol == symbol)
         mkt = (market or "").strip().upper()
         if mkt:
             q = q.filter(StrategySignalRun.stock_market == mkt)

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ClipboardCheck, Download, FileText, FlaskConical, ListChecks, ShieldCheck } from 'lucide-react'
-import { leftSideApi, type LeftSideAutoVerification, type LeftSideAIReport, type LeftSideBacktestRun, type LeftSideExperimentAccount, type LeftSidePlan, type LeftSideRankingItem, type LeftSideReview, type LeftSideSnapshot } from '@panwatch/api'
+import { leftSideApi, type LeftSideAutoVerification, type LeftSideAIReport, type LeftSideBacktestRun, type LeftSideBoard, type LeftSideExperimentAccount, type LeftSidePlan, type LeftSideRankingItem, type LeftSideReview, type LeftSideSnapshot } from '@panwatch/api'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { Input } from '@panwatch/base-ui/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@panwatch/base-ui/components/ui/select'
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
 import { useTranslation } from 'react-i18next'
+import StockAnalysisLink from '@/components/StockAnalysisLink'
 
 type Panel = 'review' | 'ai' | 'plans' | 'simulation' | 'backtest'
 type ReviewDraft = Partial<LeftSideReview>
@@ -37,7 +38,8 @@ function readableValue(value: unknown): string {
   try { return JSON.stringify(value) } catch { return String(value) }
 }
 
-export default function LeftSideOperations({ snapshotId, snapshot, candidates, selectedCandidate, onSelectCandidate, onRefresh }: {
+export default function LeftSideOperations({ board, snapshotId, snapshot, candidates, selectedCandidate, onSelectCandidate, onRefresh }: {
+  board: LeftSideBoard
   snapshotId: string
   snapshot: LeftSideSnapshot | null
   candidates: LeftSideRankingItem[]
@@ -144,15 +146,31 @@ export default function LeftSideOperations({ snapshotId, snapshot, candidates, s
   }, [panel, toast, tr])
 
   const scopedReports = useMemo(() => {
+    if (snapshot?.parameters?.trigger_source === 'schedule') return reports
     const symbols = new Set(candidates.map(item => item.symbol))
     return reports.filter(report => report.input_symbols.length === symbols.size && report.input_symbols.every(symbol => symbols.has(symbol)))
-  }, [reports, candidates])
+  }, [reports, candidates, snapshot?.parameters])
   const pendingReport = useMemo(() => scopedReports.find(report => report.status === 'queued' || report.status === 'running'), [scopedReports])
   useEffect(() => {
     if (!pendingReport) return
     const timer = window.setInterval(() => { void loadReports() }, 2500)
     return () => window.clearInterval(timer)
   }, [pendingReport, loadReports])
+
+  useEffect(() => {
+    const scheduledSnapshotReady = snapshot?.parameters?.trigger_source === 'schedule'
+      && (snapshot?.status === 'succeeded' || snapshot?.status === 'partial')
+    if (panel !== 'ai' || !scheduledSnapshotReady || reports.length > 0) return
+    const startedAt = Date.now()
+    const timer = window.setInterval(() => {
+      if (Date.now() - startedAt >= 60_000) {
+        window.clearInterval(timer)
+        return
+      }
+      void loadReports()
+    }, 2500)
+    return () => window.clearInterval(timer)
+  }, [panel, snapshot?.parameters, snapshot?.status, reports.length, loadReports])
 
   useEffect(() => {
     if (!accountId || panel !== 'simulation') { setAccountDetails(null); return }
@@ -417,12 +435,15 @@ export default function LeftSideOperations({ snapshotId, snapshot, candidates, s
             <p className="mt-1 text-xs leading-5 text-muted-foreground">{tr('workflow.review.description')}</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {candidates.map(item => <Button key={item.symbol} size="sm" variant={selectedCandidate?.symbol === item.symbol ? 'default' : 'outline'} onClick={() => onSelectCandidate(item)}>{item.symbol} {item.name}</Button>)}
+            {candidates.map(item => <div key={item.symbol} className="inline-flex items-center gap-1 rounded-md border border-border/60 px-2 py-1">
+              <Button size="sm" variant={selectedCandidate?.symbol === item.symbol ? 'default' : 'outline'} onClick={() => onSelectCandidate(item)}>{item.symbol}</Button>
+              <StockAnalysisLink symbol={item.symbol} name={item.name} source="left-side" snapshotId={snapshotId} board={board} rank={item.rank} className="text-xs font-medium hover:text-primary hover:underline underline-offset-2">{item.name}</StockAnalysisLink>
+            </div>)}
           </div>
           {!selectedCandidate ? <div className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">{tr('workflow.review.noCandidate')}</div> : !review ? <div className="text-sm text-muted-foreground">{tr('loading')}</div> : (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-semibold">{review.symbol} {review.name}</span>
+                <span className="font-semibold">{review.symbol} <StockAnalysisLink symbol={review.symbol} name={review.name} source="left-side" snapshotId={snapshotId} board={board} rank={candidates.find(item => item.symbol === review.symbol)?.rank}>{review.name}</StockAnalysisLink></span>
                 <span className="rounded-full bg-accent px-2 py-1">{tr('workflow.review.status')}: {review.review_status}</span>
                 <span className="rounded-full bg-accent px-2 py-1">{tr('columns.pe')} {selectedCandidate?.pe_ttm.toFixed(2) || '—'} · {selectedCandidate?.pe_source || tr('workflow.review.peSourceUnknown')}</span>
                 <span className="rounded-full bg-accent px-2 py-1">Q: {review.quality_score != null ? `${review.quality_score.toFixed(2)} / 100 · ${tr('workflow.review.financialVerified')}` : review.provisional_quality_score != null ? `${review.provisional_quality_score.toFixed(2)} / 100 · ${tr('workflow.review.financialProvisional')} · ${review.provisional_earnings_score?.toFixed(2) || '0.00'} / 30` : `— · ${tr(`workflow.ai.financialStatuses.${review.provisional_quality_status}`, { defaultValue: review.provisional_quality_status })}`}</span>
@@ -571,7 +592,7 @@ export default function LeftSideOperations({ snapshotId, snapshot, candidates, s
                       return (
                         <article key={`${symbol}-${index}`} className="space-y-2 rounded-lg border border-border/60 bg-background p-3">
                           <div className="flex items-center justify-between gap-2">
-                            <div className="flex min-w-0 items-baseline gap-2"><strong className="truncate text-sm">{name || symbol}</strong>{name && <span className="shrink-0 text-[11px] text-muted-foreground">{symbol}</span>}</div>
+                            <div className="flex min-w-0 items-baseline gap-2"><strong className="truncate text-sm"><StockAnalysisLink symbol={symbol} name={name || symbol} source="left-side" snapshotId={snapshotId} board={board} rank={candidates.find(item => item.symbol === symbol)?.rank}>{name || symbol}</StockAnalysisLink></strong>{name && <span className="shrink-0 text-[11px] text-muted-foreground">{symbol}</span>}</div>
                             <span className="rounded-full bg-accent px-2 py-1 text-[10px]">{tr(`workflow.ai.actions.${action}`, { defaultValue: action || '—' })}</span>
                           </div>
                           <div className="flex items-baseline justify-between"><span className="text-[11px] text-muted-foreground">{tr(financialQualityStatus === 'provisional' || financialQualityStatus === 'single_source_estimate' ? 'workflow.ai.totalProvisional' : 'workflow.ai.total')}</span><strong className="text-lg tabular-nums">{total == null ? '—' : total.toFixed(1)}<span className="text-[10px] font-normal text-muted-foreground"> / 100</span></strong></div>
@@ -612,14 +633,14 @@ export default function LeftSideOperations({ snapshotId, snapshot, candidates, s
           <div><h2 className="text-base font-semibold">{tr('workflow.plan.title')}</h2><p className="mt-1 text-xs leading-5 text-muted-foreground">{tr('workflow.plan.description')}</p></div>
           {selectedCandidate && (
             <div className="grid gap-3 rounded-xl border border-border/60 p-4 md:grid-cols-4">
-              <div className="self-center text-sm font-semibold">{selectedCandidate.symbol} {selectedCandidate.name}<div className="mt-1 text-[10px] text-muted-foreground">{tr('workflow.plan.entryBand')}: {((selectedCandidate.signal_close || 0) * 0.99).toFixed(2)}–{((selectedCandidate.signal_close || 0) * 1.01).toFixed(2)} · +3%</div></div>
+              <div className="self-center text-sm font-semibold">{selectedCandidate.symbol} <StockAnalysisLink symbol={selectedCandidate.symbol} name={selectedCandidate.name} source="left-side" snapshotId={snapshotId} board={board} rank={selectedCandidate.rank}>{selectedCandidate.name}</StockAnalysisLink><div className="mt-1 text-[10px] text-muted-foreground">{tr('workflow.plan.entryBand')}: {((selectedCandidate.signal_close || 0) * 0.99).toFixed(2)}–{((selectedCandidate.signal_close || 0) * 1.01).toFixed(2)} · +3%</div></div>
               <Field type="number" label={tr('workflow.plan.budget')} value={planBudget} onChange={setPlanBudget} />
               <Field type="number" label={tr('workflow.plan.quantity')} value={planQuantity} onChange={setPlanQuantity} />
               <Field type="date" label={tr('workflow.plan.validUntil')} value={planValidUntil} onChange={setPlanValidUntil} />
               <Button className="md:col-span-4 md:justify-self-end" disabled={busy} onClick={() => void createPlan()}>{tr('workflow.plan.create')}</Button>
             </div>
           )}
-          {plans.length === 0 ? <Empty text={tr('workflow.plan.empty')} /> : <div className="scrollbar overflow-auto rounded-xl border border-border/60"><table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-accent/40 text-muted-foreground"><tr>{['symbol','status','entry','target','budget','valid'].map(key => <th key={key} className="px-3 py-2 font-medium">{tr(`workflow.plan.columns.${key}`)}</th>)}<th className="px-3 py-2" /></tr></thead><tbody>{plans.map(plan => <tr key={plan.id} className="border-t border-border/50"><td className="px-3 py-2">{plan.symbol} {plan.name}</td><td className="px-3 py-2">{plan.status}</td><td className="px-3 py-2">{plan.entry_low.toFixed(2)}–{plan.entry_high.toFixed(2)}</td><td className="px-3 py-2">{plan.target_price?.toFixed(2) || '—'}</td><td className="px-3 py-2">{plan.budget ?? plan.quantity ?? '—'}</td><td className="px-3 py-2">{plan.valid_until || '—'}</td><td className="flex gap-1 px-3 py-2">{plan.status === 'pending_review' && <Button size="sm" variant="outline" onClick={() => void approvePlan(plan)}>{tr('workflow.plan.approve')}</Button>}{!['filled','cancelled','expired'].includes(plan.status) && <Button size="sm" variant="ghost" onClick={() => void cancelPlan(plan)}>{tr('workflow.plan.cancel')}</Button>}</td></tr>)}</tbody></table></div>}
+          {plans.length === 0 ? <Empty text={tr('workflow.plan.empty')} /> : <div className="scrollbar overflow-auto rounded-xl border border-border/60"><table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-accent/40 text-muted-foreground"><tr>{['symbol','status','entry','target','budget','valid'].map(key => <th key={key} className="px-3 py-2 font-medium">{tr(`workflow.plan.columns.${key}`)}</th>)}<th className="px-3 py-2" /></tr></thead><tbody>{plans.map(plan => <tr key={plan.id} className="border-t border-border/50"><td className="px-3 py-2">{plan.symbol} <StockAnalysisLink symbol={plan.symbol} name={plan.name} source="left-side" snapshotId={snapshotId} board={board}>{plan.name}</StockAnalysisLink></td><td className="px-3 py-2">{plan.status}</td><td className="px-3 py-2">{plan.entry_low.toFixed(2)}–{plan.entry_high.toFixed(2)}</td><td className="px-3 py-2">{plan.target_price?.toFixed(2) || '—'}</td><td className="px-3 py-2">{plan.budget ?? plan.quantity ?? '—'}</td><td className="px-3 py-2">{plan.valid_until || '—'}</td><td className="flex gap-1 px-3 py-2">{plan.status === 'pending_review' && <Button size="sm" variant="outline" onClick={() => void approvePlan(plan)}>{tr('workflow.plan.approve')}</Button>}{!['filled','cancelled','expired'].includes(plan.status) && <Button size="sm" variant="ghost" onClick={() => void cancelPlan(plan)}>{tr('workflow.plan.cancel')}</Button>}</td></tr>)}</tbody></table></div>}
         </div>
       )}
 
@@ -638,7 +659,7 @@ export default function LeftSideOperations({ snapshotId, snapshot, candidates, s
           {accounts.length === 0 ? <Empty text={tr('workflow.simulation.empty')} /> : (
             <div className="space-y-3 rounded-xl border border-border/60 p-4">
               <div className="text-xs font-semibold">{tr('workflow.simulation.availablePlans')}</div>
-              {plans.filter(plan => plan.status === 'approved').length === 0 ? <p className="text-xs text-muted-foreground">{tr('workflow.simulation.noApprovedPlans')}</p> : plans.filter(plan => plan.status === 'approved').map(plan => <label key={plan.id} className="flex items-start gap-2 rounded-lg bg-accent/35 px-3 py-2 text-xs"><input type="checkbox" checked={selectedPlanIds.includes(plan.id)} onChange={event => setSelectedPlanIds(ids => event.target.checked ? [...ids, plan.id] : ids.filter(id => id !== plan.id))} />{plan.symbol} {plan.name} · {plan.status} · {plan.valid_until}</label>)}
+              {plans.filter(plan => plan.status === 'approved').length === 0 ? <p className="text-xs text-muted-foreground">{tr('workflow.simulation.noApprovedPlans')}</p> : plans.filter(plan => plan.status === 'approved').map(plan => <div key={plan.id} className="flex items-start gap-2 rounded-lg bg-accent/35 px-3 py-2 text-xs"><label className="inline-flex items-start gap-2"><input type="checkbox" checked={selectedPlanIds.includes(plan.id)} onChange={event => setSelectedPlanIds(ids => event.target.checked ? [...ids, plan.id] : ids.filter(id => id !== plan.id))} />{plan.symbol}</label><StockAnalysisLink symbol={plan.symbol} name={plan.name} source="left-side" snapshotId={snapshotId} board={board}>{plan.name}</StockAnalysisLink><span className="text-muted-foreground">· {plan.status} · {plan.valid_until}</span></div>)}
               <div className="text-xs font-semibold">{tr('workflow.simulation.accounts')}</div>
               {accounts.map(account => <div key={account.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-accent/35 px-3 py-2 text-xs"><span>{account.name} · {account.status} · {account.open_positions} {tr('workflow.simulation.positions')} · {account.cash.toFixed(2)}</span><Button size="sm" variant="outline" onClick={() => void toggleAccountStatus(account)}>{tr(`workflow.simulation.${account.status === 'active' ? 'pause' : 'resume'}`)}</Button></div>)}
               <p className="text-[10px] text-muted-foreground">{tr('workflow.simulation.planSelection')}</p>

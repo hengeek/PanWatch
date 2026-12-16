@@ -4,7 +4,7 @@ import { leftSide as zhLeftSide } from '../zh-CN/left-side'
 export const leftSide = {
   brand: 'PANWATCH · RESEARCH LAB',
   title: 'Left-side strategy workspace',
-  subtitle: 'Low-position and drawdown watchlists · independent research snapshots',
+  subtitle: 'Low-position and drawdown watchlists · daily 08:00 (app timezone) refresh and AI report on A-share trading days',
   refresh: 'Refresh watchlists',
   refreshing: 'Calculating',
   cancelTask: 'Cancel calculation',
