@@ -108,3 +108,47 @@ def test_fetch_source_is_visible_to_marketdata_package(monkeypatch):
 
     with fetch_source("outcome_eval"):
         assert source_suffix() == " [src=outcome_eval]"
+
+
+def test_kline_cache_evicts_when_entry_cap_exceeded(monkeypatch):
+    """全市场扫描时缓存必须有上限,否则 5000+ 标的会吃掉数 GB 内存。"""
+    fake = _FakeMarketData(_mk_bars(130))
+    monkeypatch.setattr(kline_collector, "get_market_data", lambda: fake)
+    monkeypatch.setattr(kline_collector, "_KLINE_CACHE_MAX_ENTRIES", 3)
+
+    c = kline_collector.KlineCollector(MarketCode.CN)
+    for code in ("600519", "000001", "300750", "601318", "000858"):
+        c.get_klines(code, days=120)
+
+    assert len(kline_collector._KLINE_CACHE) == 3
+    # 最早写入的条目先被淘汰,最近的仍在(近似 FIFO)
+    assert "CN:000858" in kline_collector._KLINE_CACHE
+    assert "CN:600519" not in kline_collector._KLINE_CACHE
+
+
+def test_kline_cache_evicts_when_bar_cap_exceeded(monkeypatch):
+    """条数没超但总根数超限时,同样要淘汰,避免长历史标的堆爆内存。"""
+    fake = _FakeMarketData(_mk_bars(130))
+    monkeypatch.setattr(kline_collector, "get_market_data", lambda: fake)
+    monkeypatch.setattr(kline_collector, "_KLINE_CACHE_MAX_BARS", 260)
+
+    c = kline_collector.KlineCollector(MarketCode.CN)
+    for code in ("600519", "000001", "300750"):
+        c.get_klines(code, days=120)
+
+    total_bars = sum(entry[1] for entry in kline_collector._KLINE_CACHE.values())
+    assert total_bars <= 260
+    assert "CN:300750" in kline_collector._KLINE_CACHE
+
+
+def test_kline_cache_keeps_entry_larger_than_bar_cap(monkeypatch):
+    """单条就超总根数上限时仍要保留,不能把刚取到的数据立刻扔掉。"""
+    fake = _FakeMarketData(_mk_bars(130))
+    monkeypatch.setattr(kline_collector, "get_market_data", lambda: fake)
+    monkeypatch.setattr(kline_collector, "_KLINE_CACHE_MAX_BARS", 10)
+
+    c = kline_collector.KlineCollector(MarketCode.CN)
+    out = c.get_klines("600519", days=120)
+
+    assert len(out) == 120
+    assert "CN:600519" in kline_collector._KLINE_CACHE
