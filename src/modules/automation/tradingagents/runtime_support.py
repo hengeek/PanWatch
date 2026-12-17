@@ -157,6 +157,21 @@ _tier_patch_users = 0
 _real_create_tier_client = None
 
 
+# 直连模型服务:langchain ChatOpenAI 在构造时会读取 ALL_PROXY/all_proxy 等
+# 代理环境变量(macOS 上 urllib.getproxies 还会合并系统代理设置),本机 shell
+# 常带 socks5://127.0.0.1:7890,而 openai 的 httpx2 在缺少 socksio 时会直接
+# 构造失败(ImportError),与模型地址无关。经上游 _PASSTHROUGH_KWARGS 注入
+# trust_env=False 的 httpx 客户端,使整条 TradingAgents LLM 链路固定直连。
+def _direct_http_clients() -> dict[str, Any]:
+    """构造直连的 httpx 同步/异步客户端,供 ChatOpenAI 显式复用。"""
+    import httpx
+
+    return {
+        "http_client": httpx.Client(trust_env=False),
+        "http_async_client": httpx.AsyncClient(trust_env=False),
+    }
+
+
 @contextmanager
 def bounded_tier_clients(api_key: str | None = None):
     """Forward each graph's request timeout through v0.7's tier factory.
@@ -182,6 +197,7 @@ def bounded_tier_clients(api_key: str | None = None):
                 key = _tier_api_key.get()
                 if key is not None:
                     extra["api_key"] = key or "panwatch-local"
+                extra.update(_direct_http_clients())
                 return original(config, tier, **extra)
 
             trading_graph.create_tier_client = create_bounded_client

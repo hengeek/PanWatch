@@ -491,7 +491,16 @@ class TestPhaseBFeatures(unittest.TestCase):
         with patch.object(trading_graph, "create_tier_client", factory):
             graph = _bounded_graph_class(BaseGraph)(config={"llm_timeout_seconds": 7})
             self.assertIs(trading_graph.create_tier_client, factory)
-        self.assertEqual(captured, [("deep", {"timeout": 7.0}), ("quick", {"timeout": 7.0})])
+        self.assertEqual(
+            [tier for tier, _ in captured], ["deep", "quick"]
+        )
+        for _, kwargs in captured:
+            # timeout 透传 + 直连 httpx 客户端(绕过 socks 代理环境变量)
+            self.assertEqual(kwargs.get("timeout"), 7.0)
+            self.assertIsNotNone(kwargs.get("http_client"))
+            self.assertIsNotNone(kwargs.get("http_async_client"))
+            self.assertFalse(kwargs["http_client"].trust_env)
+            self.assertFalse(kwargs["http_async_client"].trust_env)
         self.assertEqual((graph.deep, graph.quick), ("deep", "quick"))
         self.assertIs(trading_graph.create_tier_client, original)
 

@@ -2,6 +2,7 @@ import base64
 import logging
 from pathlib import Path
 
+import httpx
 from openai import AsyncOpenAI
 from pan_agent_token_meter import normalize_provider_usage
 
@@ -18,8 +19,10 @@ class AIClient:
             "base_url": base_url,
             "api_key": api_key,
         }
-        if proxy:
-            kwargs["http_client"] = None  # TODO: 如需代理，用 httpx 配置
+        # 直连模型服务：禁用 httpx 读取 ALL_PROXY/all_proxy 等代理环境变量。
+        # 本机 shell 常带 socks5://127.0.0.1:7890，openai 的 httpx2 在 trust_env
+        # 下会因缺少 socksio 直接构造失败（ImportError），与模型地址无关。
+        kwargs["http_client"] = httpx.AsyncClient(trust_env=False)
         self.client = AsyncOpenAI(**kwargs)
         # 保留原始配置作为实例属性,供需要桥接到第三方 LLM 框架的 agent 使用
         # (e.g. TradingAgents 需要 base_url+api_key 重新构造 langchain 的 LLM)
