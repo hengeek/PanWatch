@@ -36,7 +36,7 @@ from src.platform.scheduling import trading_calendar
 logger = logging.getLogger(__name__)
 
 PARAMETERS = {
-    "version": "left-side-observation-v4",
+    "version": "left-side-observation-v5",
     "market": "CN",
     "pe_field": "pe_ttm",
     "pe_source_allowlist": ["tencent"],
@@ -615,19 +615,44 @@ def _collect_risk_verification(
     snapshot_id: str,
     cancel_event: threading.Event | None = None,
 ) -> tuple[dict[str, dict[str, Any]], int]:
-    """Run the independent BaoStock PE/security check for every published item.
+    """Fetch one independent market status snapshot, then verify each published item.
 
     This is the pipeline's automatic risk-verification stage (方案 A): each
     candidate's `risk_status` is set from real evidence at snapshot time
-    instead of staying `pending` forever. Single-symbol failures degrade to
-    `unknown` and count as errors; they never abort the snapshot.
+    instead of staying `pending` forever. The exchange catalog and exact-date
+    suspension feed are fetched once and shared with all verifier workers;
+    BaoStock remains the PE/HS-market primary and is skipped for 92-prefix BSE
+    symbols. Single-symbol failures degrade to `unknown` and count as errors.
     """
     from src.modules.strategy.left_side.verification import summarize_risk_status, verify_candidate
 
     risk_by_symbol: dict[str, dict[str, Any]] = {}
     risk_errors = 0
     checked = 0
+    if not results:
+        return risk_by_symbol, risk_errors
+    if cancel_event and cancel_event.is_set():
+        raise InterruptedError("榜单计算已取消")
     workers = max(1, int(PARAMETERS["risk_workers"]))
+    security_status_by_symbol: dict[str, Any] = {}
+    security_status_error = ""
+    _update_snapshot(
+        snapshot_id,
+        phase="risk",
+        message="获取沪深北交易所证券目录与指定日停复牌状态",
+    )
+    try:
+        status_response = get_market_data().security_status_response(signal_date, market="CN")
+        security_status_by_symbol = {
+            str(item.symbol): item for item in (status_response.data or [])
+        }
+        if not status_response.ok or not security_status_by_symbol:
+            security_status_error = status_response.error or "证券状态源未返回有效数据"
+    except Exception as exc:
+        security_status_error = f"{type(exc).__name__}: {exc}"
+        logger.warning("左侧独立证券状态快照不可用 %s: %s", signal_date, security_status_error)
+    if cancel_event and cancel_event.is_set():
+        raise InterruptedError("榜单计算已取消")
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
             pool.submit(
@@ -636,6 +661,8 @@ def _collect_risk_verification(
                 signal_date,
                 float(item.get("pe_ttm") or 0),
                 str(item.get("pe_source") or ""),
+                security_status_record=security_status_by_symbol.get(str(item.get("symbol") or "")),
+                security_status_error=security_status_error,
             ): item
             for item in results
         }

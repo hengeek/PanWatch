@@ -189,6 +189,7 @@ export const configuration = {
       consensus: 'Analyst consensus',
       listing_info: 'Listing info',
       st_symbols: 'Risk-warning list',
+      security_status: 'Security status (exchanges + suspension)',
       industry_history: 'Industry history',
       market_daily: 'After-hours market bars',
       dragon_tiger: 'Dragon and Tiger List',

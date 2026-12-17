@@ -186,6 +186,7 @@ export const configuration = {
       consensus: '一致预期',
       listing_info: '上市信息',
       st_symbols: '风险警示名单',
+      security_status: '证券状态（交易所 + 停复牌）',
       industry_history: '行业分类历史',
       market_daily: '盘后全市场日线',
       dragon_tiger: '龙虎榜',

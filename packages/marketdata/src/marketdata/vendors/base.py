@@ -127,6 +127,12 @@ class RiskWarningVendor(Vendor):
     pass
 
 
+class SecurityStatusVendor(Vendor):
+    """证券状态 vendor:fetch 返回 list[SecurityStatus]。市场级,按交易日。"""
+
+    pass
+
+
 class MarketDailyVendor(Vendor):
     """单日全市场日线 vendor:fetch 返回 list[MarketBar]。市场级,按 date。"""
 

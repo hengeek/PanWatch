@@ -583,6 +583,9 @@ class DataCollectorManager:
         elif source.type == "st_symbols":
             return await self._test_st_symbols_source(source)
 
+        elif source.type == "security_status":
+            return await self._test_security_status_source(source)
+
         elif source.type == "industry_history":
             return await self._test_industry_history_source(source)
 
@@ -610,6 +613,7 @@ class DataCollectorManager:
     _CORPORATE_EVENTS_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["corporate_events"]
     _LISTING_INFO_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["listing_info"]
     _ST_SYMBOLS_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["st_symbols"]
+    _SECURITY_STATUS_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["security_status"]
     _INDUSTRY_HISTORY_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["industry_history"]
     _MARKET_DAILY_PACKAGE_VENDORS = PACKAGE_VENDORS_BY_TYPE["market_daily"]
 
@@ -1029,6 +1033,72 @@ class DataCollectorManager:
             ],
             count=len(items),
             error="" if items else "未获取到 ST 名单（非交易日或源不可用）",
+        )
+
+    async def _test_security_status_source(self, source: DataSource) -> CollectorResult:
+        """按 provider 测试市场级证券状态,并验证配置中的代码(种子默认含 92 开头)。"""
+        from marketdata import MarketData, SourceConfig, StaticConfigProvider
+
+        if source.provider not in self._SECURITY_STATUS_PACKAGE_VENDORS:
+            return CollectorResult(
+                success=False,
+                error=f"provider {source.provider} 无对应 vendor，包内未实现该证券状态源",
+            )
+        symbols = list(source.test_symbols or [])[:_TEST_SYMBOL_LIMIT]
+        if not symbols:
+            return CollectorResult(success=False, error="请配置测试股票代码（建议包含一只 92 开头的北交所股票）")
+        day = _latest_completed_cn_trading_day()
+        if not day:
+            return CollectorResult(success=False, error="本地交易日历暂不可确认最近交易日")
+        md = MarketData(
+            config=StaticConfigProvider(
+                {
+                    "security_status": [
+                        SourceConfig(vendor=source.provider, config=source.config or {}, enabled=True)
+                    ]
+                }
+            )
+        )
+        try:
+            response = await asyncio.to_thread(md.security_status_response, day)
+        except Exception as exc:
+            return CollectorResult(success=False, error=str(exc))
+        rows = {item.symbol: item for item in (response.data or [])}
+        data = []
+        missing = []
+        for symbol in symbols:
+            item = rows.get(symbol)
+            if item is None:
+                missing.append(symbol)
+                continue
+            data.append(
+                {
+                    "symbol": item.symbol,
+                    "name": item.name,
+                    "security_status": item.security_status,
+                    "trading_status": item.trading_status,
+                    "trade_date": item.trade_date,
+                    "security_source": item.security_source,
+                    "trading_source": item.trading_source,
+                    "trading_error": item.trading_error,
+                }
+            )
+        complete = len(data) == len(symbols) and all(
+            row["security_status"] != "unknown" and row["trading_status"] != "unknown" for row in data
+        )
+        detail = f"交易日 {day}；已核对 {len(data)}/{len(symbols)} 个代码"
+        if missing:
+            detail += f"；目录未返回: {','.join(missing)}"
+        trading_errors = list(dict.fromkeys(row["trading_error"] for row in data if row["trading_error"]))
+        if trading_errors:
+            detail += f"；停复牌源错误: {trading_errors[0]}"
+        if not response.ok and response.error:
+            detail += f"；源错误: {response.error}"
+        return CollectorResult(
+            success=complete,
+            data=data,
+            count=len(data),
+            error="" if complete else detail,
         )
 
     async def _test_industry_history_source(self, source: DataSource) -> CollectorResult:

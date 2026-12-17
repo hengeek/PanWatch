@@ -288,3 +288,11 @@ spec：[FEAT-001](../../features/FEAT-001-a-share-data-enrichment.md)；plan：[
 - 测试：`test_collect_consensus_*`（并发峰值、失败隔离、取消中断）、`test_observation_metrics_*`（参数生效、缺窗口时综合分为 None、默认口径不变）、`test_kline_cache_evicts_*`（条数/根数上限、单条超限保留）共 12 项新增；`test_kline_collector_beijing` 断言随 `want` 语义更新为 `days=1001`。
 - 验证：`pytest tests/test_left_side_strategy.py`（44 passed）、K线相关 5 套（17 passed）、`packages/marketdata/tests`（268 passed）、`tests/test_architecture_boundaries.py` 等 45 passed、`make check` PASS、`tsc -b` PASS、`vitest tests/i18n`（21 passed）。全量后端 1,499 passed，15 个既有失败经 stash 复跑确认与本次改动无关（11 个 AI 用例因本机 SOCKS 代理缺 `socksio`，4 个 `evaluations/risk_filter` 为 `api.py` 既有 `.strip()` bug）。
 - 未执行：真实外部扫描（一致预期并发对同花顺的实际限流表现、缓存淘汰的内存曲线）需授权后由下一次快照刷新验收。
+
+## 2026-12-17 左侧独立证券状态源与北交所 92 代码支持
+
+- 实现：在 `packages/marketdata` 新增市场级 `security_status` 类型、引擎与 `exchange_status` vendor。AKShare 汇总沪市主板/科创板、深市 A 股和北交所公开目录；目录规模和代码格式校验通过后按 6 小时缓存。AKShare 目录调用放在可硬超时的子进程中，避免供应商请求卡住后阻塞后续刷新。东方财富 Data Center `RPT_CUSTOM_SUSPEND_DATA_INTERFACE` 按信号日精确查询停复牌记录；状态响应缓存 5 分钟，停复牌源失败后可较快重试。
+- 左侧快照：在逐股风险核验前只预取一份沪深北状态快照。BaoStock 熔断/不可用时独立状态仍可核对；`92` 开头代码跳过 BaoStock 并走现有 Eastmoney PE 兜底。交易所目录是当前名录，目录缺席不推断退市；停复牌请求失败时交易状态保留 unknown；源间冲突按风险保守处理。没有独立 PE 时即使证券与交易状态已知，总风险仍为 unknown。复用既有风险字段，无数据库迁移。
+- 管理入口：新增 `security_status` 数据源种子、可用 vendor/管理类型、920001 默认自检样本及中英文名称。参数版本升级为 `left-side-observation-v5`，更新 FEAT-001 与左侧策略文档。
+- 本地验证（2026-12-17）：`.venv/bin/python -m py_compile packages/marketdata/src/marketdata/vendors/exchange_status.py packages/marketdata/src/marketdata/types.py packages/marketdata/src/marketdata/vendors/base.py packages/marketdata/src/marketdata/registry.py packages/marketdata/src/marketdata/client.py packages/marketdata/src/marketdata/__init__.py src/modules/administration/api/datasources.py src/modules/market/data_collector.py src/modules/strategy/left_side/rankings.py src/modules/strategy/left_side/verification.py server.py` PASS；`pnpm --dir frontend exec tsc -b --pretty false` PASS；`pnpm --dir frontend run check:i18n` PASS（162 个迁移文件）；`make check` PASS（UI 原语、i18n、市场颜色、Python 编译与 `git diff --check`）。
+- 未执行：pytest/vitest 未运行；未发起真实交易所、AKShare 或东方财富请求，也未触发左侧全量刷新。按照 AGENTS.md，真实外部数据调用需另行授权。`920001` 的目录、指定日停复牌与 PE 缺失边界仍需做授权后的小样本验收，完整刷新再单独验收。

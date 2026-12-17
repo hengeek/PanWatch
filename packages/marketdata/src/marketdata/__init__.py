@@ -29,6 +29,7 @@ from marketdata.types import (
     Request,
     Response,
     RiskWarningStock,
+    SecurityStatus,
     ShareholderItem,
     ValuationPoint,
 )
@@ -39,7 +40,7 @@ __all__ = [
     "MarketData", "Symbol", "Market", "Bar", "CapitalFlow", "CorporateEvent", "EventItem", "FlashNews", "Fundamentals",
     "HotStock", "HotBoard", "NewsArticle",
     "DragonTigerItem", "MarginItem", "ShareholderItem", "DividendItem", "NorthboundItem",
-    "ValuationPoint", "ConsensusForecast", "ListingInfo", "IndustryHistoryPoint", "RiskWarningStock", "MarketBar",
+    "ValuationPoint", "ConsensusForecast", "ListingInfo", "IndustryHistoryPoint", "RiskWarningStock", "SecurityStatus", "MarketBar",
     "Quote", "Request", "Response",
     "SourceConfig", "ConfigProvider", "MetricsSink",
     "StaticConfigProvider", "InMemoryMetricsSink",

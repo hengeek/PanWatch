@@ -209,6 +209,30 @@ class RiskWarningStock:
     source: str = ""
 
 
+@dataclass(frozen=True)
+class SecurityStatus:
+    """独立证券状态快照(沪/深/北交所目录 + 指定交易日停复牌记录)。
+
+    交易所名录是当前目录,不是历史名录;`observed_at` 保留抓取时间。
+    只有目录中明确存在的代码才可判为当前正常/风险警示,目录缺失不推断退市。
+    `trading_status` 只在精确日期停复牌接口成功时取 trading/suspended。
+    """
+
+    symbol: str
+    name: str = ""
+    security_status: str = "unknown"
+    trading_status: str = "unknown"
+    trade_date: str = ""
+    observed_at: str = ""
+    security_source: str = ""
+    trading_source: str = ""
+    halt_reason: str = ""
+    halt_period: str = ""
+    trading_error: str = ""
+    security_evidence_url: str = ""
+    trading_evidence_url: str = ""
+
+
 @dataclass
 class Fundamentals:
     """标准化基本面/财务数据(按 symbol)。估值类字段/财报类字段来源不同、可能分批到位,

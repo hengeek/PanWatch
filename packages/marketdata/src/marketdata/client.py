@@ -33,6 +33,7 @@ from marketdata.types import (
     Request,
     Response,
     RiskWarningStock,
+    SecurityStatus,
     ShareholderItem,
     ValuationPoint,
 )
@@ -155,6 +156,13 @@ class MarketData:
             vendors=build_vendors("st_symbols"),
             config=config, metrics=self.metrics,
             cache=TTLCache(default_ttl_sec=3600.0), default_ttl=3600.0,
+        )
+        # 交易所目录在 vendor 内缓存 6h;状态响应缓存 5m,便于停复牌源失败后及时重试。
+        self._security_status_engine = Engine(
+            datatype="security_status",
+            vendors=build_vendors("security_status"),
+            config=config, metrics=self.metrics,
+            cache=TTLCache(default_ttl_sec=300.0), default_ttl=300.0,
         )
         # 盘后包按日期缓存 24 小时;最多保留 5 个日期,避免进程内存随历史日期膨胀。
         self._market_daily_engine = Engine(
@@ -567,6 +575,20 @@ class MarketData:
         req = Request(symbols=(), market=market, extra=(("day", day or ""),))
         resp = self._st_symbols_engine.fetch(req, cache_ttl_sec=3600)
         return resp.data or []
+
+    def security_status_response(
+        self, date: str, *, market: str = "CN"
+    ) -> Response:
+        """指定交易日的全市场证券状态原始响应(含供应商错误与来源)。"""
+        req = Request(symbols=(), market=market, extra=(("date", date),))
+        return self._security_status_engine.fetch(req, cache_ttl_sec=300)
+
+    def security_status(
+        self, date: str, *, market: str = "CN"
+    ) -> list[SecurityStatus]:
+        """指定交易日的沪深北证券状态。失败或空结果返回 []。"""
+        response = self.security_status_response(date, market=market)
+        return response.data or []
 
     def market_daily_response(
         self,

@@ -92,6 +92,7 @@ const DATASOURCE_TYPES = {
   consensus: { icon: Target, color: 'text-rose-500' },
   listing_info: { icon: Building2, color: 'text-slate-500' },
   st_symbols: { icon: ShieldAlert, color: 'text-red-500' },
+  security_status: { icon: ShieldAlert, color: 'text-cyan-600' },
   industry_history: { icon: Network, color: 'text-emerald-500' },
   market_daily: { icon: FileArchive, color: 'text-orange-500' },
 }
@@ -100,7 +101,7 @@ const DATASOURCE_TYPES = {
 const DATASOURCE_CATEGORIES: { key: string; types: string[] }[] = [
   { key: 'quote_kline', types: ['quote', 'kline', 'market_daily'] },
   { key: 'news', types: ['news', 'flash_news', 'events', 'corporate_events'] },
-  { key: 'fundamentals', types: ['fundamentals', 'valuation_history', 'consensus', 'listing_info', 'st_symbols', 'industry_history'] },
+  { key: 'fundamentals', types: ['fundamentals', 'valuation_history', 'consensus', 'listing_info', 'st_symbols', 'security_status', 'industry_history'] },
   { key: 'capital', types: ['capital_flow', 'dragon_tiger', 'margin', 'shareholders', 'northbound', 'dividend'] },
   { key: 'chart', types: ['chart'] },
 ]

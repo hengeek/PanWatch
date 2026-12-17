@@ -666,6 +666,19 @@ DATA_SOURCE_SEEDS: list[dict] = [
             "test_symbols": [],
         },
         {
+            "name": "沪深北交易所目录 + 东财停复牌",
+            "type": "security_status",
+            "provider": "exchange_status",
+            "config": {
+                "description": "交易所公开沪深北证券目录识别当前上市与 ST 状态；东方财富 Data Center 按指定交易日查询停复牌。目录缺失不推断退市。",
+                "timeout_seconds": 35,
+            },
+            "enabled": True,
+            "priority": 0,
+            "supports_batch": False,
+            "test_symbols": ["920001"],
+        },
+        {
             "name": "申万行业分类历史",
             "type": "industry_history",
             "provider": "sw",

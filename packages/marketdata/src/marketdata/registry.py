@@ -21,6 +21,7 @@ from marketdata.vendors.eastmoney import EastmoneyQuoteVendor
 from marketdata.vendors.eastmoney_corporate_events import EastmoneyCorporateEventsVendor
 from marketdata.vendors.eastmoney_valuation import EastmoneyValuationHistoryVendor
 from marketdata.vendors.events import EventsVendor
+from marketdata.vendors.exchange_status import ExchangeSecurityStatusVendor
 from marketdata.vendors.fundamentals import EastmoneyFundamentalsVendor, TencentFundamentalsVendor
 from marketdata.vendors.flash_news import (
     ClsFlashNewsVendor,
@@ -95,6 +96,9 @@ VENDOR_CLASSES_BY_TYPE: dict[str, dict[str, type]] = {
     },
     "st_symbols": {
         "baostock": BaostockRiskWarningVendor,
+    },
+    "security_status": {
+        "exchange_status": ExchangeSecurityStatusVendor,
     },
     "market_daily": {
         "tdx": TdxMarketDailyVendor,

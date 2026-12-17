@@ -1,7 +1,7 @@
 # FEAT-001 A 股数据接入增强 实施方案
 
-状态：implementing（1A/1B/2A/2B/3A 已实现并本地验证，待真实数据 smoke；PR4 暂缓）
-负责人：hengeek；更新时间：2026-11-12
+状态：implementing（既有切片已实现；左侧独立证券状态与 92 代码补充正在实施和验收；PR4 暂缓）
+负责人：hengeek；更新时间：2026-12-17
 需求：[FEAT-001 spec](../../features/FEAT-001-a-share-data-enrichment.md)
 任务：项目内 `FEAT-001`
 大型项目当前摘要：[README.md](README.md)
@@ -13,12 +13,12 @@
 ### 当前事实
 
 - 行情抓取唯一路径是 `packages/marketdata`。`MarketData` 为每个 datatype 建一个 `Engine`，vendor 由 `packages/marketdata/src/marketdata/registry.py` 的 `VENDOR_CLASSES_BY_TYPE` 决定，配置由宿主 `DbConfigProvider` 从 `DataSource` 表读取。
-- 现有 datatype：`quote`、`kline`、`capital_flow`、`events`、`flash_news`、`news`、`fundamentals`、`dragon_tiger`、`margin`、`shareholders`、`dividend`、`northbound`。
+- 现有 datatype：`quote`、`kline`、`capital_flow`、`events`、`flash_news`、`news`、`fundamentals`、`dragon_tiger`、`margin`、`shareholders`、`dividend`、`northbound`、`security_status`。
 - 宿主消费者：`src/modules/assistant/tools.py`、`src/modules/research/signals/signal_pack.py`、`src/modules/automation/tradingagents/agent.py`、`src/modules/strategy/left_side/*`、`src/modules/market/api/discovery.py`。
 - 左侧观察榜：`LeftSideRankingSnapshot` / `LeftSideRankingItem` / `LeftSideCandidateReview`；`rankings.py::_collect_snapshot` 顺序为股票列表 → 名称过滤 ST → `fundamentals` → `0 < PE(TTM) < 30` → 1001 日 K 线 → 七榜。参数版本 `left-side-observation-v1`。
 - 数据源合法集合为「包内 vendor ∪ `server.py::DATA_SOURCE_SEEDS`」；`reconcile_data_sources` 会删除不在合法集合中的行。
 - 数据库变更走 `src/platform/persistence/migrations.py` 的版本化迁移；只追加，不修改已发布迁移。
-- `packages/marketdata` 当前只依赖 `httpx`，返回类型化 dataclass，不使用 pandas。
+- `packages/marketdata` 的必需依赖为 `httpx`；证券目录适配器通过可选 `security_status` extra 使用 AKShare，并在 vendor 边界转换为类型化 dataclass。
 
 ### 目标
 
@@ -57,17 +57,20 @@
 | `block_trade` | `eastmoney` | `BlockTrade` | 4B（暂缓） | 成交价/量、买卖营业部、溢价率 |
 | `announcements` | `cninfo` | `Announcement` | 4B（暂缓） | 标题、公告日、PDF 链接、分类 |
 
-市场级（不走 `Engine`/`DataSource`，与现有 `hot_stocks`/`hot_boards` 同模式，直接 client 方法）：
+市场级（通过无 symbol 的请求获取；其中 `st_symbols`、`market_daily`、`security_status` 走 `Engine`/`DataSource`，便于配置、缓存和健康度）：
 
 | 方法 | 源 | 阶段 | 说明 |
 |---|---|---|---|
 | `st_symbols()` | 东财 push2，失败退 baostock | 3A | 当日 ST/*ST 名单与来源 |
 | `market_daily(date)` | 通达信官网盘后包 | 3B | 单日全市场日线（含成交额） |
+| `security_status(date)` | 沪深北交易所目录 + 东财 Data Center | 3C | 当前证券/ST 状态与信号日停复牌 |
 | `hot_reasons()` | 同花顺 | 4A（暂缓） | 强势股 + 题材归因 |
 | `limit_up_pool(date)` | 东财 push2ex | 4A（暂缓） | 涨停/炸板/跌停/昨涨停 |
 | `board_fund_flow(...)` | 东财 push2 | 4A（暂缓） | 行业/概念/地域 × 今日/5/10 日 |
 | `industry_rank()` | 东财 | 4A（暂缓） | 行业涨跌与家数 |
 | `hot_rank()` | 同花顺/东财 | 4A（暂缓） | 人气榜、概念命中 |
+
+每轮左侧刷新只预取一次 `security_status(date)` 全市场结果，再分发给逐只核验。
 
 本地计算（无外部抓取）：
 
@@ -78,8 +81,8 @@
 ### vendor 实现约束
 
 - HTTP 一律使用 `marketdata.http.market_get`（宿主代理、host 节流、退避重试、错误收集）。东财源 `min_interval_s` 不低于 0.5 秒，并复用连接；批量任务串行。
-- 解析不用 pandas/numpy。`baostock` 通过惰性 `import` 和模块级锁使用，避免并发会话冲突；声明为可选 extra。
-- 申万 `.xls` 解析需要 `xlrd`。方案：包内新增可选 extra `sw = ["xlrd>=2.0"]`，宿主 `requirements-runtime.txt` 增加 `xlrd>=2.0`。这是本期唯一新增运行时依赖，需在 PR 说明中单独列出。
+- 解析默认不用 pandas/numpy。`security_status` 的 AKShare 交易所目录接口返回 DataFrame，仅在 vendor 边界转为记录并映射到 DTO，不向包调用方暴露 DataFrame；其余供应商仍使用标准对象/字典解析。`baostock` 通过惰性 `import` 和模块级锁使用，避免并发会话冲突；声明为可选 extra。
+- 申万 `.xls` 解析需要 `xlrd`。方案：包内新增可选 extra `sw = ["xlrd>=2.0"]`，宿主 `requirements-runtime.txt` 增加 `xlrd>=2.0`。3C 的证券目录依赖走可选 `security_status` AKShare extra，并由宿主运行时依赖提供；两个 extra 都需在交付说明中列明。
 - 通达信盘后包用 `zipfile` + 二进制解析，不引入 mootdx。
 - 每个 vendor 至少覆盖：正常解析、空响应、字段缺失、日期不匹配、异常响应五种测试；测试通过 monkeypatch `market_get` 或注入 fake 模块，不访问网络。
 
@@ -312,6 +315,24 @@
 - 真实申万官方“全部行业分类”xls 只有 `股票代码/计入日期/行业代码/更新日期` 四列，已补 `计入日期` 别名；一二级名称需另配 `SwClassCode_2021.xls`（`code_url`/`code_path`）。旧版行业代码不在 2021 代码表时保留代码作为分组键。源站证书链缺少中间证书，URL 模式需配置 `ca_bundle` 指向包含 GeoTrust 中间证书的 PEM；本地 `xls_path` 不受影响。
 
 
+### 3C 左侧自动风险核验独立证券状态源
+
+**范围与行为**
+
+- 新增 `security_status` datatype、`SecurityStatus` DTO 和 `exchange_status` vendor；DataSource 默认启用并提供独立自检。
+- AKShare 调用沪市主板/科创板、深市 A 股、北交所公开代码名单，识别当前上市状态与 ST/*ST 简称。名单按最低规模阈值校验并缓存 6 小时；带硬超时的子进程隔离 AKShare 中未声明网络超时的请求。某个代码缺席只标记 unknown，不推断退市。
+- 东方财富 Data Center `RPT_CUSTOM_SUSPEND_DATA_INTERFACE` 按信号日精确查询停复牌。该请求不使用 push2 行情接口；若停复牌数据不可用，证券目录结果保留，交易状态 unknown。
+- 左侧刷新在并发核验前预取一次全市场状态。HS 证券继续使用 BaoStock PE/状态主路径，独立目录补充状态；92 开头代码跳过 BaoStock，PE 走现有 Eastmoney 估值兜底。全市场状态响应缓存 5 分钟，停复牌数据出错后可及时重试。
+- 无独立 PE 或独立状态数据时，不将未知转为正常；source disagreement 记为风险冲突，交易状态冲突按 suspended 处理。
+- 当前交易所名单不是历史成分，evidence 保存观测时刻；指定日期停牌查询精确使用 signal_date，不使用相邻交易日替代。旧快照不重算。
+- 全链复用现有 risk 字段和迁移，不新增 DB schema；左侧参数版本升级为 `left-side-observation-v5`。
+
+**验收条件**
+
+- AC-22：BaoStock 熔断或 92 代码时，小样本仍能取得独立证券状态；PE 不可用时综合风险仍为 unknown。
+- AC-23：目录缺失、停复牌源异常和信号日数据缺失均保持 unknown，并展示数据源/原因。
+- 真实样本至少包含一个 92 代码；全市场刷新作为单独业务验收，不包含在本次小样本接入验证内。
+
 ### 3B 单日全市场日线 + 发现/回测接入
 
 **范围**
@@ -433,6 +454,7 @@
 | 2B | 事件提醒 + 投递 + 前端 | 2A | AC-08/09/10 | implemented（本地验证 PASS；真实通知送达未执行） |
 | 3A | ST/上市退市/申万行业 + 股票池 | 无（依赖 1A 的快照字段结构） | AC-12/13/14 | implemented（本地验证 PASS；真实 Baostock/申万 smoke 未执行） |
 | 3B | 单日全市场日线 + 发现/回测 | 无 | AC-15/16 | proposed |
+| 3C | 左侧独立证券状态 + 92 代码核验 | 既有左侧风险核验 | AC-22/23 | implementing |
 | 4A | 发现页题材/涨停/资金/人气 | 无 | AC-17/18/21 | deferred（PR4 暂缓） |
 | 4B | 筹码/大宗/公告 | 4A 的路由与前端 Tab 结构（可复用） | AC-19/20/21 | deferred（PR4 暂缓） |
 

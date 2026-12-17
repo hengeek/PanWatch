@@ -29,6 +29,7 @@ def test_package_vendors_by_type_content():
         "listing_info": frozenset({"baostock"}),
         "industry_history": frozenset({"sw"}),
         "st_symbols": frozenset({"baostock"}),
+        "security_status": frozenset({"exchange_status"}),
         "market_daily": frozenset({"tdx"}),
     }
 
@@ -54,6 +55,7 @@ def test_package_vendors_by_type_matches_actual_engine_registration():
         "listing_info": md._listing_info_engine,
         "industry_history": md._industry_history_engine,
         "st_symbols": md._st_symbols_engine,
+        "security_status": md._security_status_engine,
         "market_daily": md._market_daily_engine,
     }
     for datatype, engine in engines.items():

@@ -17,15 +17,15 @@
 
 - **同步内核**(与底层 HTTP 一致、最好测);异步调用方自行 `asyncio.to_thread(...)` 包一层。
 - **两个端口(Protocol)**:`ConfigProvider` 供"某类型在某市场按优先级有哪些启用源 + 凭证",`MetricsSink` 收每次取数的成败/延迟。包只依赖这俩接口,不碰宿主的 DB/web。
-- **返回带类型 dataclass**(`Quote` / `Bar` / `CapitalFlow` / `EventItem` / `FlashNews` / `Fundamentals` / `DragonTigerItem` / `MarginItem` / `ShareholderItem` / `DividendItem` / `NorthboundItem` / `HotStock` / `HotBoard`),不是裸 dict。
+- **返回带类型 dataclass**(`Quote` / `Bar` / `CapitalFlow` / `EventItem` / `FlashNews` / `Fundamentals` / `SecurityStatus` / `DragonTigerItem` / `MarginItem` / `ShareholderItem` / `DividendItem` / `NorthboundItem` / `HotStock` / `HotBoard`),不是裸 dict。
 - **`Symbol` 值对象**:一处归一化各市场代码(腾讯前缀 / 东财 secid / yfinance 后缀),消灭散落各处的 `_to_market`。
 
 ## 安装
 
 ```bash
-pip install -e ./packages/marketdata          # 本地 editable(monorepo 内)
-# 依赖仅 httpx;yfinance 为可选 extra:
+pip install -e ./packages/marketdata          # 本地 editable(monorepo 内),核心依赖 httpx
 pip install -e "./packages/marketdata[yfinance]"
+pip install -e "./packages/marketdata[security_status]"  # AKShare 交易所证券目录适配器
 ```
 
 ## 快速上手(独立使用)
@@ -117,7 +117,7 @@ class SourceConfig:
 
 内置默认实现:`StaticConfigProvider({datatype: [SourceConfig, ...]})`、`InMemoryMetricsSink()`(滚动窗口最近 100 次)。宿主可换成自己的实现(如 PanWatch 用 DB 表驱动的 `DbConfigProvider`,见下)。
 
-## 数据类型覆盖矩阵(11 类)
+## 核心数据类型覆盖矩阵
 
 以 `src/marketdata/registry.py` 的 `VENDOR_CLASSES_BY_TYPE` 为准——这是 type→vendor 的权威清单,新增/调整 vendor 必须同步这里。
 
@@ -134,10 +134,13 @@ class SourceConfig:
 | `shareholders` | `ShareholderItem` | `eastmoney` | CN | 按 symbol(取最新一期) |
 | `dividend` | `DividendItem` | `eastmoney` | CN | 按 symbol(返回全部历史) |
 | `northbound` | `NorthboundItem` | `ths`(同花顺 hexin) | CN | **市场级**(symbols 恒空,取当日末值) |
+| `security_status` | `SecurityStatus` | `exchange_status` | CN | **市场级**(全市场当前目录 + 指定日期停复牌) |
 
-此外还有两类**不进 registry/不进 Engine**的特殊入口(市场级、非 symbol 模型,故不计入上述 11 类):
+此外还有两类**不进 registry/不进 Engine**的特殊入口(市场级、非 symbol 模型,故不计入上述覆盖矩阵):
 - **discovery**(`hot_stocks`/`hot_boards`/`board_stocks`):东财热门榜,单源,直连 `DiscoveryVendor`。
 - **index**(`index_quotes`/`index_klines`):指数行情/K线,`index_quotes` 走腾讯原始符号,`index_klines` 走 `INDEX_SECID` 显式映射 + 东财K线。
+
+`security_status` 虽是市场级请求，仍进 Engine 和 DataSource，以便配置、缓存、健康度与供应商自检；每个交易日按完整沪深北目录和精确日期停复牌记录返回类型化证券条目。
 
 **故障转移**:Engine 按 `ConfigProvider` 返回的 priority 顺序试 vendor,过滤 `enabled` + `supports_markets`;首个"成功且非空(kline 为 ≥`min_count`)"即返回并缓存;全失败返回空。每次取数经 `MetricsSink` 记录,`health()` 可读。
 
@@ -162,7 +165,7 @@ B 阶段新增类型(`flash_news` / `fundamentals` / `dragon_tiger` / `margin` /
 
 ## 新增一个数据源
 
-1. 在 `src/marketdata/vendors/` 写一个 vendor,继承对应标记基类——`QuoteVendor` / `KlineVendor` / `CapitalFlowVendor` / `EventsVendor` / `FlashNewsVendor` / `FundamentalsVendor` / `DragonTigerVendor` / `MarginVendor` / `ShareholdersVendor` / `DividendVendor` / `NorthboundVendor`(均定义在 `vendors/base.py`)——实现 `fetch(symbols: list[Symbol], config: dict) -> list[<类型>]`,用包内 `market_get` 发请求(`verify=`/`proxy=`/`encoding=` 按源需要)。设 `name` 与 `supports_markets`。
+1. 在 `src/marketdata/vendors/` 写一个 vendor,继承对应标记基类——`QuoteVendor` / `KlineVendor` / `CapitalFlowVendor` / `EventsVendor` / `FlashNewsVendor` / `FundamentalsVendor` / `DragonTigerVendor` / `MarginVendor` / `ShareholdersVendor` / `DividendVendor` / `NorthboundVendor` / `SecurityStatusVendor`(均定义在 `vendors/base.py`)——实现 `fetch(symbols: list[Symbol], config: dict) -> list[<类型>]`,用包内 `market_get` 发请求(`verify=`/`proxy=`/`encoding=` 按源需要)。设 `name` 与 `supports_markets`。
 2. 在 `registry.py` 的 `VENDOR_CLASSES_BY_TYPE[<datatype>]` 里加一行 `"<vendor_name>": <VendorClass>`(`PACKAGE_VENDORS_BY_TYPE` 与 `MarketData.__init__` 的 Engine `vendors={}` 都由它自动派生,不用另外改 `client.py`)。
 3. 通过 `ConfigProvider` 给它一条 `SourceConfig(vendor="<name>", priority=...)`(宿主侧配置/种子)。
 4. 加解析单测(monkeypatch 该 vendor 模块的 `market_get`)。
