@@ -44,7 +44,7 @@ export const leftSide = {
     drawdown_30: '30 日回撤',
     drawdown_90: '90 日回撤',
   },
-  columns: { rank: '排名', stock: '股票', close: '信号收盘价', pe: '滚动市盈率', pePercentile: 'PE 历史分位', forwardPe: '远期市盈率', peg: 'PEG', low60: '60日低位', low250: '250日低位', low1000: '历史低位', score: '综合分', drawdown: '回撤', sample: '样本区间', risk: '风险核验' },
+  columns: { rank: '排名', stock: '股票', close: '信号收盘价', todayChange: '今日涨跌', pe: '滚动市盈率', pePercentile: 'PE 历史分位', forwardPe: '远期市盈率', peg: 'PEG', low60: '60日低位', low250: '250日低位', low1000: '历史低位', score: '综合分', drawdown: '回撤', sample: '样本区间', risk: '风险核验' },
   consensusEps: '一致预期 EPS',
   consensusAnalysts: '预测机构数',
   peObserved: 'PE采集时点',

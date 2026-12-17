@@ -50,7 +50,7 @@ export const leftSide = {
     drawdown_30: '30-day drawdown',
     drawdown_90: '90-day drawdown',
   },
-  columns: { rank: 'Rank', stock: 'Stock', close: 'Signal close', pe: 'PE_TTM', pePercentile: 'PE percentile', forwardPe: 'Forward PE', peg: 'PEG', low60: '60d low', low250: '250d low', low1000: 'Historical low', score: 'Composite', drawdown: 'Drawdown', sample: 'Sample range', risk: 'Risk check' },
+  columns: { rank: 'Rank', stock: 'Stock', close: 'Signal close', todayChange: "Today's change", pe: 'PE_TTM', pePercentile: 'PE percentile', forwardPe: 'Forward PE', peg: 'PEG', low60: '60d low', low250: '250d low', low1000: 'Historical low', score: 'Composite', drawdown: 'Drawdown', sample: 'Sample range', risk: 'Risk check' },
   consensusEps: 'Consensus EPS',
   consensusAnalysts: 'Analysts',
   peObserved: 'PE observed',

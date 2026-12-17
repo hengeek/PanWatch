@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, CheckCircle2, Clock3, Database, LineChart, RefreshCw, ShieldAlert } from 'lucide-react'
-import { leftSideApi, type LeftSideBoard, type LeftSideRankingItem, type LeftSideSnapshot, type LeftSideStatusResponse } from '@panwatch/api'
+import { fetchAPI, leftSideApi, type LeftSideBoard, type LeftSideRankingItem, type LeftSideSnapshot, type LeftSideStatusResponse } from '@panwatch/api'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import LeftSideOperations from './LeftSideOperations'
 import StockAnalysisLink from '@/components/StockAnalysisLink'
@@ -8,6 +8,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useTranslation } from 'react-i18next'
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
 import { useToast } from '@panwatch/base-ui/components/ui/toast'
+import { marketSignTextClass } from '@/lib/market-colors'
+
+interface BoardQuote { symbol: string; change_pct: number | null }
 
 const PAGE_SIZE = 30
 const BOARD_GROUPS: Array<{ key: 'valuation' | 'low' | 'drawdown'; boards: LeftSideBoard[] }> = [
@@ -59,6 +62,7 @@ export default function LeftSideStrategyPage() {
   const [loadingRows, setLoadingRows] = useState(false)
   const [statusError, setStatusError] = useState('')
   const [rowsError, setRowsError] = useState('')
+  const [quotes, setQuotes] = useState<Record<string, number | null>>({})
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -105,6 +109,34 @@ export default function LeftSideStrategyPage() {
       .finally(() => { if (active) setLoadingRows(false) })
     return () => { active = false }
   }, [board, offset, snapshotId, tr])
+
+  // 当页标的今日涨跌:复用 /quotes/batch 实时行情,失败静默(列显示 --)。
+  // 跟随页面 4 秒轮询节奏自动刷新,页面隐藏时暂停。
+  const refreshQuotes = useCallback(() => {
+    if (items.length === 0) {
+      setQuotes({})
+      return
+    }
+    const requestItems = items.map(item => ({ symbol: item.symbol, market: 'CN' }))
+    fetchAPI<BoardQuote[]>('/quotes/batch', {
+      method: 'POST',
+      body: JSON.stringify({ items: requestItems }),
+    })
+      .then(rows => {
+        const next: Record<string, number | null> = {}
+        for (const row of rows || []) next[row.symbol] = row.change_pct
+        setQuotes(next)
+      })
+      .catch(() => setQuotes({}))
+  }, [items])
+
+  useEffect(() => {
+    void refreshQuotes()
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshQuotes()
+    }, 4000)
+    return () => window.clearInterval(timer)
+  }, [refreshQuotes])
 
   const current = status?.current || null
   const isRunning = current?.status === 'queued' || current?.status === 'running'
@@ -317,12 +349,13 @@ export default function LeftSideStrategyPage() {
           </div>
         ) : (
           <div className="scrollbar overflow-x-auto border-t border-border/50">
-            <table className="w-full min-w-[1160px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[1260px] border-collapse text-left text-xs">
               <thead className="bg-accent/35 text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
                 <tr>
                   <th className="px-4 py-3 font-medium sm:px-6">{tr('columns.rank')}</th>
                   <th className="px-4 py-3 font-medium">{tr('columns.stock')}</th>
                   <th className="px-4 py-3 text-right font-medium">{tr('columns.close')}</th>
+                  <th className="px-4 py-3 text-right font-medium">{tr('columns.todayChange')}</th>
                   <th className="px-4 py-3 text-right font-medium">{tr('columns.pe')}</th>
                   <th className="px-4 py-3 text-right font-medium">{tr('columns.pePercentile')}</th>
                   <th className="px-4 py-3 text-right font-medium">{tr('columns.forwardPe')}</th>
@@ -347,6 +380,9 @@ export default function LeftSideStrategyPage() {
                         <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">{item.symbol}</div>
                       </td>
                       <td className="px-4 py-3.5 text-right font-mono">{fmt(item.signal_close, 2)}</td>
+                      <td className={`px-4 py-3.5 text-right font-mono ${quotes[item.symbol] == null ? 'text-muted-foreground' : marketSignTextClass(quotes[item.symbol])}`}>
+                        {quotes[item.symbol] == null ? '--' : `${quotes[item.symbol]! > 0 ? '+' : ''}${quotes[item.symbol]!.toFixed(2)}%`}
+                      </td>
                       <td className="px-4 py-3.5 text-right font-mono" title={`${tr('peObserved')}: ${item.pe_observed_at || '—'} · ${tr('peProvider')}: ${item.pe_source || '—'}`}>
                         <div>{fmt(item.pe_ttm, 2)}</div>
                         <div className="mt-0.5 text-[9px] text-muted-foreground">{item.pe_observed_at ? item.pe_observed_at.replace('T', ' ').slice(0, 16) : '—'}</div>
