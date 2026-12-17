@@ -58,6 +58,17 @@ context_maintenance_scheduler: ContextMaintenanceScheduler | None = None
 left_side_strategy_scheduler: LeftSideStrategyScheduler | None = None
 
 
+def _clear_all_proxy_env() -> None:
+    """清掉游离的 ALL_PROXY/all_proxy。
+
+    shell 常带 all_proxy=socks5://127.0.0.1:7890,httpx 会把它当作所有协议
+    的代理,而环境缺少 socksio 时行情数据源(httpx trust_env=True)在客户端
+    构造阶段直接失败(ImportError)。代理统一由 HTTP_PROXY/HTTPS_PROXY 表达。
+    """
+    for key in ("ALL_PROXY", "all_proxy"):
+        os.environ.pop(key, None)
+
+
 def apply_proxy_env(proxy: str | None) -> None:
     """统一更新进程环境变量代理,让所有 httpx 默认 Client (trust_env=True) 走该代理。
 
@@ -74,6 +85,7 @@ def apply_proxy_env(proxy: str | None) -> None:
         for key in ("HTTP_PROXY", "HTTPS_PROXY"):
             os.environ.pop(key, None)
         logger.info("HTTP/HTTPS 代理已清除")
+    _clear_all_proxy_env()
 
 
 def setup_proxy():
@@ -90,6 +102,7 @@ def setup_proxy():
             f"HTTPS_PROXY={os.environ.get('HTTPS_PROXY', '')}"
         )
         os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,::1,0.0.0.0")
+        _clear_all_proxy_env()
         return
 
     proxy = ""
@@ -111,6 +124,8 @@ def setup_proxy():
 
     if proxy:
         apply_proxy_env(proxy)
+    else:
+        _clear_all_proxy_env()
 
 
 def setup_ssl():
