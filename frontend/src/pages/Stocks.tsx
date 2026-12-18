@@ -44,7 +44,7 @@ import { PositionDialog } from '@/components/portfolio/PositionDialog'
 import { useQuoteRefresh } from '@/hooks/useQuoteRefresh'
 import WatchGroupsManager from '@/components/portfolio/WatchGroupsManager'
 
-const emptyStockForm: StockForm = { symbol: '', name: '', market: 'CN', asset_type: 'stock' }
+const emptyStockForm: StockForm = { symbol: '', name: '', market: 'CN', asset_type: 'stock', watch_price: '' }
 const emptyAccountForm: AccountForm = { name: '', available_funds: '0' }
 
 const buildQuoteItemsFrom = (stockList: Stock[], portfolio: PortfolioSummary | null): QuoteRequestItem[] => {
@@ -783,7 +783,7 @@ export default function StocksPage() {
   }
 
   const selectStock = (item: SearchResult) => {
-    setStockForm({ symbol: item.symbol, name: item.name, market: item.market, asset_type: item.asset_type || 'stock' })
+    setStockForm({ symbol: item.symbol, name: item.name, market: item.market, asset_type: item.asset_type || 'stock', watch_price: '' })
     setSearchQuery(`${item.symbol} ${item.name}`)
     setShowDropdown(false)
   }
@@ -801,8 +801,18 @@ export default function StocksPage() {
       toast(stockT('stocksPage.messages.stockAlreadyInWatchlist'), 'error')
       return
     }
+    const watchPriceText = stockForm.watch_price.trim()
+    let watchPriceValue: number | undefined
+    if (watchPriceText) {
+      const parsed = Number(watchPriceText)
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        toast(stockT('stocksPage.messages.watchPriceInvalid'), 'error')
+        return
+      }
+      watchPriceValue = parsed
+    }
     try {
-      const created = await stocksApi.create(stockForm)
+      const created = await stocksApi.create({ ...stockForm, watch_price: watchPriceValue })
       const item = { symbol: created.symbol, market: created.market }
       void requestQuotes([item]).then(rows => setQuotes(prev => ({ ...prev, ...toQuoteMap(rows) })))
       void loadNewStockSummary(item)
@@ -1231,6 +1241,27 @@ export default function StocksPage() {
     const baseline = stock.watch_price
     if (current == null || baseline == null || !Number.isFinite(current) || !Number.isFinite(baseline) || current <= 0 || baseline <= 0) return null
     return (current - baseline) / baseline * 100
+  }
+
+  // 手动修正关注基准价
+  const [editingWatchPrice, setEditingWatchPrice] = useState<{ stock: Stock; value: string } | null>(null)
+
+  const saveWatchPrice = async () => {
+    if (!editingWatchPrice) return
+    const { stock, value } = editingWatchPrice
+    const parsed = Number(value.trim())
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      toast(stockT('stocksPage.messages.watchPriceInvalid'), 'error')
+      return
+    }
+    try {
+      const updated = await stocksApi.update(stock.id, { watch_price: parsed })
+      setStocks(prev => prev.map(item => item.id === stock.id ? { ...item, watch_price: updated.watch_price, watch_price_at: updated.watch_price_at } : item))
+      setEditingWatchPrice(null)
+      toast(stockT('stocksPage.messages.watchPriceUpdated'), 'success')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : stockT('stocksPage.messages.watchPriceUpdateFailed'), 'error')
+    }
   }
 
   // 获取股票的行情信息
@@ -1731,6 +1762,25 @@ export default function StocksPage() {
                       {stockT('stocksPage.messages.stockAlreadyInWatchlist')}
                     </span>
                   )}
+                </div>
+              )}
+              {stockForm.symbol && (
+                <div className="mt-3">
+                  <Label htmlFor="stock-watch-price" className="text-[12px]">{stockT('stocksPage.messages.watchPriceLabel')}</Label>
+                  <div className="relative mt-1.5">
+                    <Input
+                      id="stock-watch-price"
+                      inputMode="decimal"
+                      value={stockForm.watch_price}
+                      onChange={e => setStockForm({ ...stockForm, watch_price: e.target.value })}
+                      placeholder={stockT('stocksPage.messages.watchPricePlaceholder')}
+                      className="pr-24"
+                      autoComplete="off"
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-muted-foreground pointer-events-none">
+                      {stockT('stocksPage.messages.watchPriceDefaultHint')}
+                    </span>
+                  </div>
                 </div>
               )}
             </div>
@@ -2337,12 +2387,34 @@ export default function StocksPage() {
                         <div className="flex min-w-0 flex-col gap-0.5 xl:col-start-2 xl:row-start-1 xl:justify-center">
                           <span className="text-[9px] text-muted-foreground xl:hidden">{stockT('stocksPage.messages.watchColumnPriceChange')}</span>
                           <span className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
-                            <span
-                              className="font-mono font-medium text-foreground"
-                              title={stock.watch_price_at ? stockT('stocksPage.messages.watchPriceCapturedAt', { date: formatWatchDate(stock.watch_price_at) }) : stockT('stocksPage.messages.watchPriceUnavailable')}
-                            >
-                              {stock.watch_price != null ? formatWatchPrice(stock.watch_price, stock) : stockT('stocksPage.messages.empty')}
-                            </span>
+                            {editingWatchPrice?.stock.id === stock.id ? (
+                              <span className="flex items-center gap-1">
+                                <Input
+                                  autoFocus
+                                  inputMode="decimal"
+                                  value={editingWatchPrice.value}
+                                  onChange={e => setEditingWatchPrice({ stock, value: e.target.value })}
+                                  onKeyDown={e => {
+                                    if (e.key === 'Enter') { e.preventDefault(); void saveWatchPrice() }
+                                    if (e.key === 'Escape') setEditingWatchPrice(null)
+                                  }}
+                                  className="h-6 w-20 px-1.5 text-[11px] font-mono"
+                                  aria-label={stockT('stocksPage.messages.watchPriceEdit')}
+                                />
+                                <button type="button" className="text-[11px] text-primary hover:underline" onClick={() => void saveWatchPrice()}>{stockT('stocksPage.messages.save')}</button>
+                                <button type="button" className="text-[11px] text-muted-foreground hover:underline" onClick={() => setEditingWatchPrice(null)}>{stockT('stocksPage.messages.cancel')}</button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="group flex items-baseline gap-1 font-mono font-medium text-foreground"
+                                title={stockT('stocksPage.messages.watchPriceEdit')}
+                                onClick={() => setEditingWatchPrice({ stock, value: stock.watch_price != null ? String(stock.watch_price) : '' })}
+                              >
+                                {stock.watch_price != null ? formatWatchPrice(stock.watch_price, stock) : stockT('stocksPage.messages.empty')}
+                                <Pencil className="h-3 w-3 text-muted-foreground/40 transition-colors group-hover:text-muted-foreground" />
+                              </button>
+                            )}
                             <span className="text-muted-foreground/60">/</span>
                             {sinceAddedPct != null ? (
                               <span className={`font-mono font-semibold ${marketSignTextClass(sinceAddedPct)}`}>

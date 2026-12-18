@@ -72,6 +72,8 @@ export interface StockForm {
   symbol: string
   name: string
   market: string
+  /** 关注基准价:空字符串表示未填写(后端采集当前行情价) */
+  watch_price: string
 }
 
 export interface AccountForm {

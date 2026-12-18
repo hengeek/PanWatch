@@ -27,6 +27,15 @@ export interface StockCreatePayload {
   name: string
   market: string
   asset_type?: AssetType
+  /** 关注基准价:不传时后端采集当前行情价 */
+  watch_price?: number | null
+}
+
+export interface StockUpdatePayload {
+  name?: string
+  asset_type?: AssetType
+  /** 手动修正关注基准价;基准时间由后端同步刷新 */
+  watch_price?: number
 }
 
 export interface StockAgentUpdatePayload {
@@ -74,6 +83,11 @@ export const stocksApi = {
   create: (payload: StockCreatePayload) =>
     fetchAPI<StockItem>('/stocks', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  update: (id: number, payload: StockUpdatePayload) =>
+    fetchAPI<StockItem>(`/stocks/${id}`, {
+      method: 'PUT',
       body: JSON.stringify(payload),
     }),
   remove: (id: number) => fetchAPI<{ ok: boolean }>(`/stocks/${id}`, { method: 'DELETE' }),

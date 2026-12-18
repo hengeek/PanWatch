@@ -39,11 +39,15 @@ class StockCreate(BaseModel):
     name: str
     market: str = "CN"
     asset_type: AssetType | None = None
+    # 关注基准价:不填时由后端采集当前行情价;填了则以后端校验值为准。
+    watch_price: float | None = None
 
 
 class StockUpdate(BaseModel):
     name: str | None = None
     asset_type: AssetType | None = None
+    # 手动修正关注基准价;修改后基准时间同步更新。
+    watch_price: float | None = None
 
 
 class StockAgentInfo(BaseModel):
@@ -293,9 +297,16 @@ def create_stock(stock: StockCreate, db: Session = Depends(get_db)):
         raise api_error(400, "stock_already_exists", f"股票 {stock.symbol} 已存在")
 
     max_order = db.query(func.max(Stock.sort_order)).scalar() or 0
-    values = stock.model_dump()
+    values = stock.model_dump(exclude={"watch_price"})
     values["asset_type"] = infer_asset_type(stock.name, stock.asset_type)
-    watch_price, watch_price_at = _capture_watch_price(stock.symbol, stock.market)
+    # 关注基准价:用户填写则直接采用(需为正数),否则采集当前行情价。
+    manual_watch_price = stock.watch_price
+    if manual_watch_price is not None and (not math.isfinite(manual_watch_price) or manual_watch_price <= 0):
+        raise api_error(400, "watch_price_invalid", "关注价必须为正数")
+    if manual_watch_price is not None:
+        watch_price, watch_price_at = manual_watch_price, datetime.now(timezone.utc).replace(tzinfo=None)
+    else:
+        watch_price, watch_price_at = _capture_watch_price(stock.symbol, stock.market)
     db_stock = Stock(
         **values,
         sort_order=int(max_order) + 1,
@@ -332,7 +343,14 @@ def update_stock(stock_id: int, stock: StockUpdate, db: Session = Depends(get_db
     if not db_stock:
         raise api_error(404, "stock_not_found", "股票不存在")
 
-    for key, value in stock.model_dump(exclude_unset=True, exclude_none=True).items():
+    update_values = stock.model_dump(exclude_unset=True, exclude_none=True)
+    if "watch_price" in update_values:
+        manual_watch_price = update_values["watch_price"]
+        if not math.isfinite(manual_watch_price) or manual_watch_price <= 0:
+            raise api_error(400, "watch_price_invalid", "关注价必须为正数")
+        # 基准价手动修正后,基准时间同步刷新,"加入以来"涨跌从新基准起算。
+        update_values["watch_price_at"] = datetime.now(timezone.utc).replace(tzinfo=None)
+    for key, value in update_values.items():
         setattr(db_stock, key, value)
 
     db.commit()
