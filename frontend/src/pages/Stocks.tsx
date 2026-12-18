@@ -259,14 +259,6 @@ export default function StocksPage() {
     }
   }, [persistPositionOrder, portfolioRaw, toast])
 
-  const isSuppressCardClick = () => {
-    try {
-      const until = (window as any).__panwatch_suppress_card_click_until
-      return typeof until === 'number' && Date.now() < until
-    } catch {
-      return false
-    }
-  }
   const searchTimer = useRef<ReturnType<typeof setTimeout>>()
   const dropdownRef = useRef<HTMLDivElement>(null)
 
@@ -2338,14 +2330,10 @@ export default function StocksPage() {
                   <div
                     key={stock.id}
                     data-tour-stock={stock.id}
-                    role={tour?.active && tour.step === 'stock' ? 'button' : undefined}
-                    tabIndex={tour?.active && tour.step === 'stock' ? 0 : undefined}
+                    className="group px-3 py-1.5 transition-colors hover:bg-accent/20 sm:px-3 sm:py-2"
                     onKeyDown={e => { if (tour?.active && tour.step === 'stock' && ['Enter', ' '].includes(e.key)) { e.preventDefault(); void tour.selectStock(stock.id) } }}
-                    className="group cursor-pointer px-3 py-1.5 transition-colors hover:bg-accent/20 sm:px-3 sm:py-2"
                     onClick={() => {
-                      if (isSuppressCardClick()) return
-                      if (tour?.active && tour.step === 'stock') { void tour.selectStock(stock.id); return }
-                      setAgentDialogStock(stock)
+                      if (tour?.active && tour.step === 'stock') void tour.selectStock(stock.id)
                     }}
                   >
                     <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 xl:grid-cols-[minmax(190px,0.9fr)_minmax(180px,0.95fr)_minmax(240px,1.4fr)_minmax(95px,0.6fr)_minmax(82px,0.5fr)_184px] xl:gap-x-4 xl:gap-y-0">
@@ -2445,11 +2433,18 @@ export default function StocksPage() {
                           ) : <span className="text-muted-foreground/60">{stockT('stocksPage.messages.empty')}</span>}
                         </div>
                         <div className="flex shrink-0 items-center gap-x-2 xl:col-start-4 xl:row-start-1 xl:border-l xl:border-border/60 xl:pl-3">
-                          {stock.agents && stock.agents.length > 0 ? (
-                            <Badge variant="secondary" className="whitespace-nowrap px-1.5 py-0 text-[9px]">{stockT('stocksPage.messages.agentCount', { count: stock.agents.length })}</Badge>
-                          ) : (
-                            <span className="whitespace-nowrap text-[9px] text-muted-foreground/60">{stockT('stocksPage.messages.notConfigured')}</span>
-                          )}
+                          <button
+                            type="button"
+                            className="flex items-center gap-x-2"
+                            title={stockT('stocksPage.messages.agent')}
+                            onClick={(e) => { e.stopPropagation(); setAgentDialogStock(stock) }}
+                          >
+                            {stock.agents && stock.agents.length > 0 ? (
+                              <Badge variant="secondary" className="whitespace-nowrap px-1.5 py-0 text-[9px] transition-colors hover:bg-accent">{stockT('stocksPage.messages.agentCount', { count: stock.agents.length })}</Badge>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 whitespace-nowrap text-[9px] text-muted-foreground/60 transition-colors hover:text-foreground"><Bot className="h-3 w-3" />{stockT('stocksPage.messages.notConfigured')}</span>
+                            )}
+                          </button>
                           {runningAgents[stock.id] && (
                             <span className="inline-flex max-w-[110px] items-center gap-1 truncate text-[9px] text-amber-600">
                               <span className="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-2 border-current/30 border-t-current" />
