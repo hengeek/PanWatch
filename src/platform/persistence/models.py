@@ -72,6 +72,7 @@ class Account(Base):
     name = Column(String, nullable=False)  # 账户名称，如 "招商证券"、"华泰证券"
     available_funds = Column(Float, default=0)  # 可用资金
     enabled = Column(Boolean, default=True)
+    sort_order = Column(Integer, nullable=False, default=0)  # 手动排序(前端拖拽)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 

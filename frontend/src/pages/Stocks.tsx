@@ -259,6 +259,34 @@ export default function StocksPage() {
     }
   }, [persistPositionOrder, portfolioRaw, toast])
 
+  // 账户卡片拖拽排序(复用持仓拖拽模式)
+  const [draggingAccountId, setDraggingAccountId] = useState<number | null>(null)
+  const accountDragSnapshotRef = useRef<PortfolioSummary | null>(null)
+
+  const previewAccountReorder = useCallback((fromId: number, toId: number) => {
+    if (fromId === toId) return
+    setPortfolioRaw(prev => {
+      if (!prev) return prev
+      const accountsNext = moveById(prev.accounts, fromId, toId)
+      return { ...prev, accounts: accountsNext }
+    })
+  }, [])
+
+  const commitAccountReorder = useCallback(async () => {
+    const ordered = portfolioRaw?.accounts || []
+    if (!ordered.length) return
+    try {
+      const payload = ordered.map((a, idx) => ({ id: a.id, sort_order: idx + 1 }))
+      await fetchAPI('/accounts/reorder/batch', {
+        method: 'PUT',
+        body: JSON.stringify({ items: payload }),
+      })
+    } catch (e) {
+      if (accountDragSnapshotRef.current) setPortfolioRaw(accountDragSnapshotRef.current)
+      toast(e instanceof Error ? e.message : stockT('stocksPage.messages.savePositionOrderFailed'), 'error')
+    }
+  }, [portfolioRaw, toast])
+
   const searchTimer = useRef<ReturnType<typeof setTimeout>>()
   const dropdownRef = useRef<HTMLDivElement>(null)
 
@@ -1797,7 +1825,32 @@ export default function StocksPage() {
         ) : (
           <div className="space-y-4">
             {portfolio?.accounts.map(account => (
-              <div key={account.id} className="card overflow-hidden">
+              <div key={account.id}
+                className={`card overflow-hidden ${draggingAccountId === account.id ? 'opacity-60' : ''}`}
+                draggable
+                onDragStart={(e) => {
+                  accountDragSnapshotRef.current = portfolioRaw ? JSON.parse(JSON.stringify(portfolioRaw)) : null
+                  setDraggingAccountId(account.id)
+                  e.dataTransfer.effectAllowed = 'move'
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  e.dataTransfer.dropEffect = 'move'
+                  if (draggingAccountId != null && draggingAccountId !== account.id) {
+                    previewAccountReorder(draggingAccountId, account.id)
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  setDraggingAccountId(null)
+                  accountDragSnapshotRef.current = null
+                  void commitAccountReorder()
+                }}
+                onDragEnd={() => {
+                  setDraggingAccountId(null)
+                  accountDragSnapshotRef.current = null
+                }}
+              >
               {/* Account Header */}
               <div
                 className="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 cursor-pointer hover:bg-accent/30 transition-colors gap-2"

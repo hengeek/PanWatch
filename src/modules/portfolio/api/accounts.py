@@ -114,6 +114,7 @@ class AccountResponse(BaseModel):
     name: str
     available_funds: float
     enabled: bool
+    sort_order: int = 0
 
     class Config:
         from_attributes = True
@@ -166,8 +167,8 @@ class PositionReorderRequest(BaseModel):
 
 @router.get("/accounts", response_model=list[AccountResponse])
 def list_accounts(db: Session = Depends(get_db)):
-    """获取所有账户"""
-    return db.query(Account).order_by(Account.id).all()
+    """获取所有账户(按手动排序,未设置的按创建顺序)"""
+    return db.query(Account).order_by(Account.sort_order.asc(), Account.id.asc()).all()
 
 
 @router.get("/accounts/{account_id}", response_model=AccountResponse)
@@ -182,7 +183,8 @@ def get_account(account_id: int, db: Session = Depends(get_db)):
 @router.post("/accounts", response_model=AccountResponse)
 def create_account(data: AccountCreate, db: Session = Depends(get_db)):
     """创建账户"""
-    account = Account(name=data.name, available_funds=data.available_funds)
+    max_order = db.query(func.max(Account.sort_order)).scalar()
+    account = Account(name=data.name, available_funds=data.available_funds, sort_order=int(max_order or 0) + 1)
     db.add(account)
     db.commit()
     db.refresh(account)
@@ -387,6 +389,34 @@ def reorder_positions(data: PositionReorderRequest, db: Session = Depends(get_db
     return {"updated": updated}
 
 
+class AccountReorderItem(BaseModel):
+    id: int
+    sort_order: int
+
+
+class AccountReorderRequest(BaseModel):
+    items: list[AccountReorderItem]
+
+
+@router.put("/accounts/reorder/batch")
+def reorder_accounts(data: AccountReorderRequest, db: Session = Depends(get_db)):
+    """批量更新账户排序"""
+    if not data.items:
+        return {"updated": 0}
+    ids = [int(x.id) for x in data.items]
+    rows = db.query(Account).filter(Account.id.in_(ids)).all()
+    row_map = {r.id: r for r in rows}
+    updated = 0
+    for item in data.items:
+        row = row_map.get(int(item.id))
+        if not row:
+            continue
+        row.sort_order = int(item.sort_order)
+        updated += 1
+    db.commit()
+    return {"updated": updated}
+
+
 # ========== Portfolio Summary ==========
 
 @router.get("/portfolio/summary")
@@ -410,7 +440,7 @@ def get_portfolio_summary(
     if account_id:
         accounts = db.query(Account).filter(Account.id == account_id, Account.enabled == True).all()
     else:
-        accounts = db.query(Account).filter(Account.enabled == True).all()
+        accounts = db.query(Account).filter(Account.enabled == True).order_by(Account.sort_order.asc(), Account.id.asc()).all()
 
     if not accounts:
         return {

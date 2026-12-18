@@ -2735,6 +2735,28 @@ def _m161_left_side_score_data(conn: Connection) -> None:
     )
 
 
+def _m162_account_sort_order(conn: Connection) -> None:
+    """Add manual ordering for portfolio accounts (drag to reorder in UI)."""
+    _add_column_if_missing(
+        conn,
+        "accounts",
+        "sort_order",
+        "ALTER TABLE accounts ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+    )
+    # 按创建顺序回填,保证存量账户排序稳定
+    conn.execute(
+        text(
+            """
+UPDATE accounts SET sort_order = (
+  SELECT COUNT(*) FROM accounts AS a2
+  WHERE a2.id < accounts.id
+) + 1
+WHERE sort_order = 0
+"""
+        )
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(101, "agent_config_kind_and_visibility", _m101_agent_config_kind),
     Migration(102, "backfill_agent_kind_data", _m102_backfill_agent_kind),
@@ -2797,6 +2819,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(159, "left_side_simulation_cursor", _m159_left_side_simulation_cursor),
     Migration(160, "left_side_daily_equity_snapshots", _m160_left_side_equity_snapshots),
     Migration(161, "left_side_score_data", _m161_left_side_score_data),
+    Migration(162, "account_sort_order", _m162_account_sort_order),
 )
 
 
