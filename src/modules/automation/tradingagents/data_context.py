@@ -20,7 +20,11 @@ import math
 from collections.abc import Iterable
 from typing import Any
 
+from marketdata.request_policy import provider_request
 from src.platform.marketdata.instruments import ETF_RESEARCH_CONTEXT, infer_asset_type
+from src.platform.marketdata.request_policy import configure_provider_request_state
+
+configure_provider_request_state()
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +68,8 @@ def fetch_financial_abstract(symbol: str) -> dict | None:
         return None
 
     try:
-        df = ak.stock_financial_abstract(symbol=symbol)
+        with provider_request("eastmoney_data", 0.5):
+            df = ak.stock_financial_abstract(symbol=symbol)
     except Exception as e:
         logger.warning(f"[TA fin] stock_financial_abstract({symbol}) 失败: {e}")
         return None

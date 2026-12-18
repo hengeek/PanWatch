@@ -11,8 +11,13 @@ from __future__ import annotations
 import logging
 
 from marketdata import MarketData, Quote, SourceConfig
+from src.platform.marketdata.request_policy import configure_provider_request_state
 
 logger = logging.getLogger(__name__)
+
+# Keep host-scoped request pacing and provider cooldowns across application
+# restarts and across workers that share PanWatch's data directory.
+configure_provider_request_state()
 
 
 class DbConfigProvider:

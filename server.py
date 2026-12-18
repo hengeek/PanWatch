@@ -366,6 +366,7 @@ BAOSTOCK_LOCK_CONFIG = {
     "busy_cooldown_seconds": 60.0,
     "block_cooldown_hours": 6.0,
     "max_block_cooldown_hours": 168.0,
+    "max_requests_per_day": 40_000,
 }
 
 DATA_SOURCE_SEEDS: list[dict] = [
@@ -932,6 +933,7 @@ def seed_data_sources(db=None, *, reset_test_symbols: bool = False) -> list[dict
                     "busy_cooldown_seconds",
                     "block_cooldown_hours",
                     "max_block_cooldown_hours",
+                    "max_requests_per_day",
                 ):
                     if config.get(key) in (None, "") and defaults.get(key) not in (None, ""):
                         config[key] = defaults[key]

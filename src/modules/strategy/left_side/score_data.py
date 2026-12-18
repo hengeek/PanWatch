@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -27,14 +28,21 @@ _FLOW_FIELDS = (
     "mid_net_inflow", "small_net_inflow", "main_net_5d",
 )
 _SINA_FLOW_FIELDS = ("main_net_inflow", "main_net_inflow_pct", "super_net_inflow", "main_net_5d")
-_FINANCIAL_RETRY_FIELDS = {
-    "annual_net_profit", "ttm_net_profit", "consolidated_ttm_net_profit", "adjusted_ttm_net_profit",
-    "operating_cash_flow_ttm", "debt_ratio", "debt_peer_percentile", "debt_peer_count",
-    "industry_group", "report_period", "announcement_at", "audit_opinion",
-    "roe_pct", "npl_ratio_pct", "provision_coverage_pct", "capital_adequacy_ratio_pct",
-    "core_tier1_capital_ratio_pct", "risk_coverage_ratio_pct", "capital_leverage_ratio_pct",
-    "liquidity_coverage_ratio_pct", "net_stable_funding_ratio_pct",
-}
+
+
+def _provider_error_text_is_transient(message: str) -> bool:
+    value = str(message or "").lower()
+    if any(token in value for token in (
+        "429", "403", "rate limit", "ratelimit", "circuit open", "quota exceeded",
+        "unsupported_market", "does not match", "date mismatch",
+    )):
+        return False
+    if re.search(r"\b(?:408|425|500|502|503|504)\b", value):
+        return True
+    return any(token in value for token in (
+        "timeout", "connection", "connecterror", "networkerror", "remoteprotocol",
+        "remotedisconnected", "brokenpipe", "readerror", "writeerror",
+    ))
 
 
 def _date_text(value: Any) -> str:
@@ -51,13 +59,17 @@ def _json_value(value: Any) -> Any:
 
 def _technical_data(symbol: str, signal_date: str, *, retry_missing: bool = False) -> dict[str, Any]:
     collector = KlineCollector(MarketCode.CN)
+    from marketdata import capture_errors
+
+    provider_errors: list[str] = []
     try:
-        bars = collector.get_klines(
-            symbol,
-            days=120,
-            required_date=signal_date,
-            retry_missing=retry_missing,
-        )
+        with capture_errors() as provider_errors:
+            bars = collector.get_klines(
+                symbol,
+                days=120,
+                required_date=signal_date,
+                retry_missing=retry_missing,
+            )
     except Exception as exc:
         logger.warning("Left-side signal-date kline fetch failed for %s: %s", symbol, exc)
         return {
@@ -67,7 +79,7 @@ def _technical_data(symbol: str, signal_date: str, *, retry_missing: bool = Fals
             "available_fields": [],
             "missing_fields": ["technical_indicators", "signal_date_bar"],
             "indicators": {},
-            "retryable": True,
+            "retryable": financial_data._is_transient_source_error(exc),
         }
     eligible = [bar for bar in bars if _date_text(bar.date) and _date_text(bar.date) <= signal_date]
     eligible.sort(key=lambda bar: _date_text(bar.date))
@@ -79,7 +91,7 @@ def _technical_data(symbol: str, signal_date: str, *, retry_missing: bool = Fals
             "available_fields": [],
             "missing_fields": ["technical_indicators", "signal_date_bar"],
             "indicators": {},
-            "retryable": True,
+            "retryable": any(_provider_error_text_is_transient(error) for error in provider_errors),
         }
 
     indicators = asdict(collector.get_technical_indicators(klines=eligible))
@@ -94,18 +106,31 @@ def _technical_data(symbol: str, signal_date: str, *, retry_missing: bool = Fals
         "available_fields": fields,
         "missing_fields": [key for key in indicators if indicators[key] is None],
         "indicators": values,
-        "retryable": not bool(fields),
+        # A valid same-date bar with incomplete indicator history is a data
+        # coverage limit, not a transport failure; retrying repeats the same query.
+        "retryable": False,
     }
 
 
 def _capital_flow_data(symbol: str, signal_date: str, *, retry_missing: bool = False) -> dict[str, Any]:
     del retry_missing  # Capital-flow Engine cache is disabled; retry naturally rechecks enabled vendors.
+    from marketdata import capture_errors
+
+    provider_errors: list[str] = []
+    fetch_exception: BaseException | None = None
     try:
-        flow = get_market_data().capital_flow(symbol, market="CN", required_date=signal_date)
+        with capture_errors() as provider_errors:
+            flow = get_market_data().capital_flow(symbol, market="CN", required_date=signal_date)
     except Exception as exc:
         logger.warning("Left-side signal-date capital-flow fetch failed for %s: %s", symbol, exc)
+        fetch_exception = exc
         flow = None
     if flow is None:
+        retryable = False
+        if fetch_exception is not None:
+            retryable = financial_data._is_transient_source_error(fetch_exception)
+        else:
+            retryable = any(_provider_error_text_is_transient(error) for error in provider_errors)
         return {
             "status": "unavailable",
             "signal_date": signal_date,
@@ -115,7 +140,7 @@ def _capital_flow_data(symbol: str, signal_date: str, *, retry_missing: bool = F
             "missing_fields": [*_FLOW_FIELDS, "signal_date_missing"],
             "not_provided_fields": [],
             "values": {},
-            "retryable": True,
+            "retryable": retryable,
         }
 
     source = str(getattr(flow, "source", "") or "")
@@ -145,7 +170,10 @@ def _capital_flow_data(symbol: str, signal_date: str, *, retry_missing: bool = F
         ],
         "not_provided_fields": [key for key in _FLOW_FIELDS if key not in _SINA_FLOW_FIELDS] if source.casefold() == "sina" else [],
         "values": values if accepted else {},
-        "retryable": not accepted or (source.casefold() != "sina" and len(available) < len(_FLOW_FIELDS)),
+        # Optional fields absent from a valid same-date response are not a
+        # transport failure; retrying would fetch the same whole endpoint again.
+        # Stale dates and absent optional/core fields are not transport errors.
+        "retryable": False,
     }
 
 
@@ -167,7 +195,7 @@ def _financial_data(symbol: str, signal_date: str) -> dict[str, Any]:
             "missing_fields": list(result.get("missing_fields") or []),
             "warnings": list(result.get("warnings") or []),
             "financial_data": values,
-            "retryable": not bool(values) or bool(set(result.get("missing_fields") or []).intersection(_FINANCIAL_RETRY_FIELDS)),
+            "retryable": bool(result.get("retryable", False)),
         }
     except Exception as exc:
         logger.warning("Left-side automatic financial prefill failed for %s: %s", symbol, exc)
@@ -183,7 +211,7 @@ def _financial_data(symbol: str, signal_date: str) -> dict[str, Any]:
             "missing_fields": ["financial_prefill"],
             "warnings": ["自动财务预填暂不可用"],
             "financial_data": {},
-            "retryable": True,
+            "retryable": bool(getattr(exc, "retryable", False)),
         }
 
 

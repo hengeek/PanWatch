@@ -13,9 +13,13 @@ import threading
 from pathlib import Path
 
 import httpx
+from marketdata.request_policy import provider_request
 
 from src.platform.marketdata.instruments import infer_asset_type
+from src.platform.marketdata.request_policy import configure_provider_request_state
 from src.platform.runtime.paths import get_data_dir
+
+configure_provider_request_state()
 
 logger = logging.getLogger(__name__)
 
@@ -152,10 +156,22 @@ HEADERS = {
 }
 
 
+def _guarded_get(client: httpx.Client, url: str, *, host_key: str, **kwargs) -> httpx.Response:
+    """Run a direct catalog request through the shared provider gate."""
+    with provider_request(host_key) as permit:
+        response = client.get(url, **kwargs)
+        permit.observe_response(response)
+        response.raise_for_status()
+        return response
+
+
 def _fetch_page(client: httpx.Client, page: int) -> list[dict]:
     """获取东方财富股票列表的单页"""
     params = {**EASTMONEY_PARAMS, "pn": str(page), "pz": str(PAGE_SIZE)}
-    resp = client.get(EASTMONEY_URL, params=params, timeout=30, follow_redirects=True)
+    resp = _guarded_get(
+        client, EASTMONEY_URL, host_key="80.push2delay.eastmoney.com",
+        params=params, timeout=30, follow_redirects=True,
+    )
     data = resp.json()
     diff = data.get("data") or {}
     items = diff.get("diff") or []
@@ -167,7 +183,7 @@ def _fetch_from_eastmoney() -> list[dict]:
     with httpx.Client(follow_redirects=True, headers=HEADERS, timeout=30) as client:
         # 第一页: 获取总数
         params = {**EASTMONEY_PARAMS, "pn": "1", "pz": str(PAGE_SIZE)}
-        resp = client.get(EASTMONEY_URL, params=params)
+        resp = _guarded_get(client, EASTMONEY_URL, host_key="80.push2delay.eastmoney.com", params=params)
         data = resp.json()
         root = data.get("data") or {}
         total = root.get("total", 0)
@@ -194,7 +210,10 @@ def _fetch_from_eastmoney() -> list[dict]:
 def _fetch_hk_page(client: httpx.Client, page: int) -> list[dict]:
     """获取东方财富港股列表的单页"""
     params = {**EASTMONEY_HK_PARAMS, "pn": str(page), "pz": str(PAGE_SIZE)}
-    resp = client.get(EASTMONEY_URL, params=params, timeout=30, follow_redirects=True)
+    resp = _guarded_get(
+        client, EASTMONEY_URL, host_key="80.push2delay.eastmoney.com",
+        params=params, timeout=30, follow_redirects=True,
+    )
     data = resp.json()
     diff = data.get("data") or {}
     items = diff.get("diff") or []
@@ -205,7 +224,7 @@ def _fetch_hk_from_eastmoney() -> list[dict]:
     """东方财富港股列表"""
     with httpx.Client(follow_redirects=True, headers=HEADERS, timeout=30) as client:
         params = {**EASTMONEY_HK_PARAMS, "pn": "1", "pz": str(PAGE_SIZE)}
-        resp = client.get(EASTMONEY_URL, params=params)
+        resp = _guarded_get(client, EASTMONEY_URL, host_key="80.push2delay.eastmoney.com", params=params)
         data = resp.json()
         root = data.get("data") or {}
         total = root.get("total", 0)
@@ -231,7 +250,10 @@ def _fetch_hk_from_eastmoney() -> list[dict]:
 def _fetch_bj_page(client: httpx.Client, page: int) -> list[dict]:
     """获取东方财富北交所列表的单页"""
     params = {**EASTMONEY_BJ_PARAMS, "pn": str(page), "pz": str(PAGE_SIZE)}
-    resp = client.get(EASTMONEY_URL, params=params, timeout=30, follow_redirects=True)
+    resp = _guarded_get(
+        client, EASTMONEY_URL, host_key="80.push2delay.eastmoney.com",
+        params=params, timeout=30, follow_redirects=True,
+    )
     data = resp.json()
     diff = data.get("data") or {}
     items = diff.get("diff") or []
@@ -243,7 +265,7 @@ def _fetch_bj_from_eastmoney() -> list[dict]:
     with httpx.Client(follow_redirects=True, headers=HEADERS, timeout=30) as client:
         # 第一页: 获取总数
         params = {**EASTMONEY_BJ_PARAMS, "pn": "1", "pz": str(PAGE_SIZE)}
-        resp = client.get(EASTMONEY_URL, params=params)
+        resp = _guarded_get(client, EASTMONEY_URL, host_key="80.push2delay.eastmoney.com", params=params)
         data = resp.json()
         root = data.get("data") or {}
         total = root.get("total", 0)
@@ -270,7 +292,10 @@ def _fetch_bj_from_eastmoney() -> list[dict]:
 def _fetch_us_page(client: httpx.Client, page: int) -> list[dict]:
     """获取东方财富美股列表的单页"""
     params = {**EASTMONEY_US_PARAMS, "pn": str(page), "pz": str(PAGE_SIZE)}
-    resp = client.get(EASTMONEY_URL, params=params, timeout=30, follow_redirects=True)
+    resp = _guarded_get(
+        client, EASTMONEY_URL, host_key="80.push2delay.eastmoney.com",
+        params=params, timeout=30, follow_redirects=True,
+    )
     data = resp.json()
     diff = data.get("data") or {}
     items = diff.get("diff") or []
@@ -281,7 +306,7 @@ def _fetch_us_from_eastmoney() -> list[dict]:
     """东方财富美股列表"""
     with httpx.Client(follow_redirects=True, headers=HEADERS, timeout=30) as client:
         params = {**EASTMONEY_US_PARAMS, "pn": "1", "pz": str(PAGE_SIZE)}
-        resp = client.get(EASTMONEY_URL, params=params)
+        resp = _guarded_get(client, EASTMONEY_URL, host_key="80.push2delay.eastmoney.com", params=params)
         data = resp.json()
         root = data.get("data") or {}
         total = root.get("total", 0)
@@ -308,7 +333,8 @@ def _fetch_from_akshare() -> list[dict]:
     """akshare 数据源（备用，可能有 SSL 问题）"""
     import akshare as ak
 
-    df = ak.stock_info_a_code_name()
+    with provider_request("eastmoney_data", 0.5):
+        df = ak.stock_info_a_code_name()
     stocks = []
     for _, row in df.iterrows():
         stocks.append({
@@ -354,11 +380,12 @@ def get_current_active_a_share_symbols() -> frozenset[str] | None:
 def _fetch_etf_from_eastmoney() -> list[dict]:
     """Fetch the provider's listed CN ETF boards, excluding OTC funds and LOFs."""
     def fetch_page(client: httpx.Client, page: int) -> dict:
-        response = client.get(
+        response = _guarded_get(
+            client,
             EASTMONEY_URL,
+            host_key="80.push2delay.eastmoney.com",
             params={**EASTMONEY_ETF_PARAMS, "pn": str(page), "pz": str(PAGE_SIZE)},
         )
-        response.raise_for_status()
         return response.json().get("data") or {}
 
     with httpx.Client(follow_redirects=True, headers=HEADERS, timeout=30) as client:
@@ -379,15 +406,19 @@ def _fetch_etf_from_sina() -> list[dict]:
     """Independent CN ETF catalog fallback when Eastmoney is unavailable."""
     base = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center."
     with httpx.Client(headers={"Referer": "https://finance.sina.com.cn/"}, timeout=10) as client:
-        response = client.get(base + "getHQNodeStockCount", params={"node": "etf_hq_fund"})
-        response.raise_for_status()
+        response = _guarded_get(
+            client, base + "getHQNodeStockCount", host_key="vip.stock.finance.sina.com.cn",
+            params={"node": "etf_hq_fund"},
+        )
         total = int(response.json())
         def fetch_page(page):
-            response = client.get(base + "getHQNodeData", params={
-                "node": "etf_hq_fund", "page": page, "num": PAGE_SIZE,
-                "sort": "symbol", "asc": 1,
-            })
-            response.raise_for_status()
+            response = _guarded_get(
+                client, base + "getHQNodeData", host_key="vip.stock.finance.sina.com.cn",
+                params={
+                    "node": "etf_hq_fund", "page": page, "num": PAGE_SIZE,
+                    "sort": "symbol", "asc": 1,
+                },
+            )
             items = response.json()
             if not isinstance(items, list) or not items:
                 raise ValueError("empty Sina ETF page")
@@ -533,7 +564,7 @@ def _realtime_search(query: str, market: str = "", limit: int = 20) -> list[dict
 
     try:
         with httpx.Client(timeout=5) as client:
-            resp = client.get(url, headers=HEADERS)
+            resp = _guarded_get(client, url, host_key="searchapi.eastmoney.com", headers=HEADERS)
             data = resp.json()
     except Exception as e:
         logger.warning(f"实时搜索失败: {e}")

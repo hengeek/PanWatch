@@ -3,6 +3,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import httpx
+from marketdata.request_policy import provider_request
+from src.platform.marketdata.request_policy import configure_provider_request_state
+
+configure_provider_request_state()
 
 logger = logging.getLogger(__name__)
 
@@ -64,8 +68,10 @@ def fetch_announcement_fulltext(
             trust_env=True,  # 走系统代理(env HTTP_PROXY,由 apply_proxy_env 统一设)
             proxy=proxy,
         ) as client:
-            resp = client.get(ANN_CONTENT_API_URL, params=params)
-            resp.raise_for_status()
+            with provider_request("np-cnotice-stock.eastmoney.com", 0.5) as permit:
+                resp = client.get(ANN_CONTENT_API_URL, params=params)
+                permit.observe_response(resp)
+                resp.raise_for_status()
             data = resp.json() or {}
         content = ((data.get("data") or {}).get("notice_content")) or ""
         return str(content).strip()

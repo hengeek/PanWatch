@@ -15,6 +15,11 @@ import time
 from datetime import date, datetime, timezone
 from typing import Any
 
+from marketdata.request_policy import ProviderCircuitOpenError, provider_request
+from src.platform.marketdata.request_policy import configure_provider_request_state
+
+configure_provider_request_state()
+
 logger = logging.getLogger(__name__)
 
 _FETCH_LOCK = threading.Lock()
@@ -47,6 +52,45 @@ _FINANCIAL_INDUSTRY_MARKERS = (
 
 class FinancialDataFetchError(RuntimeError):
     """Raised when the primary public financial data source cannot be read."""
+
+    def __init__(self, message: str, *, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def _is_transient_source_error(exc: BaseException) -> bool:
+    if isinstance(exc, ProviderCircuitOpenError):
+        return False
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        name = type(current).__name__.lower()
+        status = getattr(getattr(current, "response", None), "status_code", None)
+        try:
+            status = int(status) if status is not None else None
+        except (TypeError, ValueError):
+            status = None
+        message = str(current).lower()
+        if status in {403, 429} or "ratelimit" in name or "rate limit" in message or "circuit open" in message:
+            return False
+        if status in {408, 425, 500, 502, 503, 504}:
+            return True
+        if re.search(r"\b(?:408|425|500|502|503|504)\b", message):
+            return True
+        if any(token in name for token in (
+            "timeout", "connection", "connecterror", "networkerror", "remoteprotocol",
+            "remotedisconnected", "brokenpipe", "readerror", "writeerror",
+        )):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _akshare_call(akshare: Any, method: str, *args, **kwargs):
+    """Serialize AKShare's Eastmoney financial calls with the shared source gate."""
+    with provider_request("eastmoney_data", 0.5):
+        return getattr(akshare, method)(*args, **kwargs)
 
 
 def _code(symbol: str) -> str:
@@ -181,8 +225,8 @@ def _peer_tables(akshare: Any, report_period: date) -> tuple[list[dict[str, Any]
     now = time.monotonic()
     if cached and now - cached[0] < _PEER_CACHE_TTL_SECONDS:
         return cached[1], cached[2]
-    debt = _records(akshare.stock_zcfz_em(date=key))
-    results = _records(akshare.stock_yjbb_em(date=key))
+    debt = _records(_akshare_call(akshare, "stock_zcfz_em", date=key))
+    results = _records(_akshare_call(akshare, "stock_yjbb_em", date=key))
     _PEER_CACHE[key] = (now, debt, results)
     return debt, results
 
@@ -315,7 +359,17 @@ def _quarter_parts(period: date) -> tuple[int, int]:
     return period.year, (period.month + 2) // 3
 
 
-def _baostock_rows(bs: Any, method: str, code: str, year: int, quarter: int) -> list[dict[str, Any]]:
+def _baostock_rows(
+    bs: Any,
+    method: str,
+    code: str,
+    year: int,
+    quarter: int,
+    config: dict | None = None,
+) -> list[dict[str, Any]]:
+    from marketdata.vendors.baostock_valuation import consume_baostock_request
+
+    consume_baostock_request(config)
     response = getattr(bs, method)(code=code, year=year, quarter=quarter)
     if getattr(response, "error_code", "0") != "0":
         from marketdata.vendors.baostock_valuation import BaostockBlockedError
@@ -357,13 +411,14 @@ def _baostock_check(
     from marketdata.vendors.baostock_valuation import baostock_session
     from src.platform.marketdata.marketdata_client import get_baostock_lock_config
 
-    with baostock_session(bs, get_baostock_lock_config()):
+    baostock_config = get_baostock_lock_config()
+    with baostock_session(bs, baostock_config):
         for query_year, query_quarter in sorted(query_periods):
-            rows = _baostock_rows(bs, "query_profit_data", market_code, query_year, query_quarter)
+            rows = _baostock_rows(bs, "query_profit_data", market_code, query_year, query_quarter, baostock_config)
             row = next((item for item in rows if _date(item.get("statDate")) == _period_for(query_year, query_quarter)), None)
             if row:
                 financial_rows[(query_year, query_quarter)] = row
-        debt_rows = _baostock_rows(bs, "query_balance_data", market_code, year, quarter)
+        debt_rows = _baostock_rows(bs, "query_balance_data", market_code, year, quarter, baostock_config)
         debt_row = next((item for item in debt_rows if _date(item.get("statDate")) == report_period), None)
 
     ttm_value: float | None = None
@@ -451,6 +506,7 @@ def _sector_financial_prefill(
     report_period: date,
     announcement_at: date | None,
     as_of: date,
+    transient_errors: list[str] | None = None,
 ) -> dict[str, Any]:
     """Read sector ratios from the same point-in-time Eastmoney F10 report row."""
     if sector == "bank":
@@ -478,9 +534,13 @@ def _sector_financial_prefill(
     eastmoney_code = f"{suffix}{code}"
     missing = list(aliases)
     try:
-        rows = _records(akshare.stock_financial_analysis_indicator_em(symbol=ak_symbol, indicator="按报告期"))
-    except Exception:
+        rows = _records(_akshare_call(
+            akshare, "stock_financial_analysis_indicator_em", symbol=ak_symbol, indicator="按报告期"
+        ))
+    except Exception as exc:
         logger.warning("Left-side sector financial indicators unavailable for %s", code, exc_info=True)
+        if transient_errors is not None and _is_transient_source_error(exc):
+            transient_errors.append("sector_indicators")
         rows = []
 
     eligible: list[tuple[date, dict[str, Any]]] = []
@@ -555,9 +615,9 @@ def fetch_financial_prefill(
 
     try:
         with _FETCH_LOCK:
-            profit_rows = _records(akshare_module.stock_profit_sheet_by_quarterly_em(symbol=ak_symbol))
-            cash_rows = _records(akshare_module.stock_cash_flow_sheet_by_quarterly_em(symbol=ak_symbol))
-            annual_rows = _records(akshare_module.stock_profit_sheet_by_yearly_em(symbol=ak_symbol))
+            profit_rows = _records(_akshare_call(akshare_module, "stock_profit_sheet_by_quarterly_em", symbol=ak_symbol))
+            cash_rows = _records(_akshare_call(akshare_module, "stock_cash_flow_sheet_by_quarterly_em", symbol=ak_symbol))
+            annual_rows = _records(_akshare_call(akshare_module, "stock_profit_sheet_by_yearly_em", symbol=ak_symbol))
             profit_by_period = _as_of_periods(profit_rows, as_of)
             cash_by_period = _as_of_periods(cash_rows, as_of)
             common_periods = sorted(set(profit_by_period).intersection(cash_by_period))
@@ -587,11 +647,14 @@ def fetch_financial_prefill(
             )
 
             sw_industries = _sw_industry_map(as_of)
+            transient_errors: list[str] = []
             try:
-                balance_rows = _records(akshare_module.stock_balance_sheet_by_report_em(symbol=ak_symbol))
+                balance_rows = _records(_akshare_call(akshare_module, "stock_balance_sheet_by_report_em", symbol=ak_symbol))
                 debt_details = _short_debt_details(balance_rows, report_period, as_of)
-            except Exception:
+            except Exception as exc:
                 logger.warning("Left-side balance detail data unavailable for %s", code, exc_info=True)
+                if _is_transient_source_error(exc):
+                    transient_errors.append("balance_sheet")
                 balance_rows = []
                 debt_details = _short_debt_details([], report_period, as_of)
 
@@ -619,8 +682,10 @@ def fetch_financial_prefill(
                     fallback_debt_ratio=fallback_debt_ratio,
                     fallback_industry=str(balance_row.get("所处行业") or balance_row.get("行业") or "") or None,
                 )
-            except Exception:
+            except Exception as exc:
                 logger.warning("Left-side same-period debt peer data unavailable for %s", code, exc_info=True)
+                if _is_transient_source_error(exc):
+                    transient_errors.append("peer_tables")
                 debt_ratio, peer_count, debt_percentile, reported_cash, industry = None, None, None, None, None
 
             financial_data: dict[str, Any] = {
@@ -664,6 +729,7 @@ def fetch_financial_prefill(
                 report_period,
                 announcement_at,
                 as_of,
+                transient_errors,
             ) if sector_type else {}
             if sector_financials:
                 financial_data["sector_financials"] = sector_financials
@@ -769,9 +835,14 @@ def fetch_financial_prefill(
                 "field_reasons": {key: _MISSING_FIELD_REASONS[key] for key in missing_fields},
                 "warnings": warnings,
                 "cross_check": cross_check,
+                "retryable": bool(transient_errors),
+                "transient_errors": transient_errors,
             }
     except FinancialDataFetchError:
         raise
     except Exception as exc:
         logger.warning("AKShare financial prefill failed for %s", code, exc_info=True)
-        raise FinancialDataFetchError("AKShare 免费财务数据源暂不可用或返回结构变化，请稍后重试") from exc
+        raise FinancialDataFetchError(
+            "AKShare 免费财务数据源暂不可用或返回结构变化",
+            retryable=_is_transient_source_error(exc),
+        ) from exc

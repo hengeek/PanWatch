@@ -23,6 +23,7 @@ from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from datetime import date, datetime, timezone
 
 from marketdata.errors import VendorError
+from marketdata.request_policy import provider_request
 from marketdata.http import market_get
 from marketdata.symbol import Symbol
 from marketdata.types import SecurityStatus
@@ -102,7 +103,8 @@ def _uncached_akshare_call(ak: object, name: str, *args, **kwargs):
         raise VendorError(f"AKShare 缺少接口 {name}，请升级运行依赖")
     # AKShare decorates several exchange lists with an unbounded lru_cache. Bypass
     # that process-lifetime cache so our explicit six-hour snapshot TTL is honored.
-    return getattr(function, "__wrapped__", function)(*args, **kwargs)
+    with provider_request("public_exchange", 0.5):
+        return getattr(function, "__wrapped__", function)(*args, **kwargs)
 
 
 def _fetch_exchange_catalog() -> tuple[str, tuple[tuple[str, str, str], ...]]:

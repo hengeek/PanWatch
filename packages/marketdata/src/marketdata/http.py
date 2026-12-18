@@ -15,6 +15,11 @@ from contextlib import contextmanager
 from typing import Any
 
 import httpx
+from marketdata.request_policy import (
+    ProviderCircuitOpenError,
+    provider_request,
+    should_stop_retry,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,23 +65,11 @@ def record_error(msg: str) -> None:
         sink.append(msg)
 
 
-_THROTTLE_LOCK = threading.Lock()
-_last_call: dict[str, float] = {}
-
-
 def throttle(host_key: str, min_interval_s: float, *, deadline: float | None = None) -> None:
-    """保证对同一 host 的请求间隔 ≥ min_interval_s。"""
-    if min_interval_s <= 0:
-        return
-    with _THROTTLE_LOCK:
-        now = time.time()
-        scheduled = max(now, _last_call.get(host_key, 0.0) + min_interval_s)
-        if deadline is not None and scheduled - now >= deadline - time.monotonic():
-            raise TimeoutError("market-data throttle budget exhausted")
-        _last_call[host_key] = scheduled
-    wait = scheduled - now
-    if wait > 0:
-        time.sleep(wait)
+    """保留兼容入口；所有 endpoint 共享供应商组间隔与冷却状态。"""
+    del deadline  # queue time does not consume the upstream request timeout budget
+    with provider_request(host_key, min_interval_s):
+        pass
 
 
 def market_download(
@@ -114,34 +107,34 @@ def market_download(
         if time.monotonic() >= deadline:
             last_err = TimeoutError("market-data retry budget exhausted")
             break
+        permit = None
         try:
-            throttle(host_key, min_interval_s, deadline=deadline)
-        except TimeoutError as exc:
+            with provider_request(host_key, min_interval_s) as permit:
+                deadline += permit.wait_s
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    last_err = TimeoutError("market-data retry budget exhausted")
+                    break
+                with httpx.Client(
+                    follow_redirects=follow_redirects,
+                    timeout=min(timeout, remaining),
+                    headers=headers,
+                    trust_env=trust_env,
+                    verify=verify,
+                    **({"proxy": effective_proxy} if effective_proxy else {}),
+                ) as client:
+                    with client.stream("GET", url) as resp:
+                        permit.observe_response(resp)
+                        resp.raise_for_status()
+                        with path.open("wb") as handle:
+                            for chunk in resp.iter_bytes():
+                                handle.write(chunk)
+                                if time.monotonic() >= deadline:
+                                    raise TimeoutError("market-data download budget exhausted")
+                return str(path)
+        except ProviderCircuitOpenError as exc:
             last_err = exc
             break
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            last_err = TimeoutError("market-data retry budget exhausted")
-            break
-        try:
-            if path.exists():
-                path.unlink()
-            with httpx.Client(
-                follow_redirects=follow_redirects,
-                timeout=min(timeout, remaining),
-                headers=headers,
-                trust_env=trust_env,
-                verify=verify,
-                **({"proxy": effective_proxy} if effective_proxy else {}),
-            ) as client:
-                with client.stream("GET", url) as resp:
-                    resp.raise_for_status()
-                    with path.open("wb") as handle:
-                        for chunk in resp.iter_bytes():
-                            handle.write(chunk)
-                            if time.monotonic() >= deadline:
-                                raise TimeoutError("market-data download budget exhausted")
-            return str(path)
         except Exception as e:
             last_err = e
             try:
@@ -149,6 +142,8 @@ def market_download(
                     path.unlink()
             except OSError:
                 pass
+            if (permit is not None and permit.stop_retry) or should_stop_retry(e):
+                break
         if attempt < retries:
             delay = min(backoff * (attempt + 1) + random.uniform(0, jitter),
                         max(0.0, deadline - time.monotonic()))
@@ -196,36 +191,40 @@ def market_get(
         if time.monotonic() >= deadline:
             last_err = TimeoutError("market-data retry budget exhausted")
             break
+        permit = None
         try:
-            throttle(host_key, min_interval_s, deadline=deadline)
-        except TimeoutError as exc:
+            with provider_request(host_key, min_interval_s) as permit:
+                deadline += permit.wait_s
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    last_err = TimeoutError("market-data retry budget exhausted")
+                    break
+                with httpx.Client(
+                    follow_redirects=follow_redirects,
+                    timeout=min(timeout, remaining),
+                    headers=headers,
+                    trust_env=trust_env,
+                    verify=verify,
+                    **({"proxy": effective_proxy} if effective_proxy else {}),
+                ) as client:
+                    resp = client.get(url, params=params)
+                    permit.observe_response(resp)
+                    if permit.stop_retry or raise_for_status:
+                        resp.raise_for_status()
+                    if parse == "json":
+                        return resp.json()
+                    if parse == "content":
+                        return resp.content
+                    if encoding:
+                        return resp.content.decode(encoding, errors="ignore")
+                    return resp.text
+        except ProviderCircuitOpenError as exc:
             last_err = exc
             break
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            last_err = TimeoutError("market-data retry budget exhausted")
-            break
-        try:
-            with httpx.Client(
-                follow_redirects=follow_redirects,
-                timeout=min(timeout, remaining),
-                headers=headers,
-                trust_env=trust_env,
-                verify=verify,
-                **({"proxy": effective_proxy} if effective_proxy else {}),
-            ) as client:
-                resp = client.get(url, params=params)
-                if raise_for_status:
-                    resp.raise_for_status()
-                if parse == "json":
-                    return resp.json()
-                if parse == "content":
-                    return resp.content
-                if encoding:
-                    return resp.content.decode(encoding, errors="ignore")
-                return resp.text
         except Exception as e:
             last_err = e
+            if (permit is not None and permit.stop_retry) or should_stop_retry(e):
+                break
         if attempt < retries:
             delay = min(backoff * (attempt + 1) + random.uniform(0, jitter),
                         max(0.0, deadline - time.monotonic()))
@@ -272,38 +271,42 @@ def market_post(
         if time.monotonic() >= deadline:
             last_err = TimeoutError("market-data retry budget exhausted")
             break
+        permit = None
         try:
-            throttle(host_key, min_interval_s, deadline=deadline)
-        except TimeoutError as exc:
+            with provider_request(host_key, min_interval_s) as permit:
+                deadline += permit.wait_s
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    last_err = TimeoutError("market-data retry budget exhausted")
+                    break
+                with httpx.Client(
+                    follow_redirects=follow_redirects,
+                    timeout=min(timeout, remaining),
+                    headers=headers,
+                    trust_env=trust_env,
+                    verify=verify,
+                    **({"proxy": proxy} if proxy else {}),
+                ) as client:
+                    if form_body is not None:
+                        resp = client.post(url, params=params, data=form_body)
+                    else:
+                        resp = client.post(url, params=params, json=json_body)
+                    permit.observe_response(resp)
+                    resp.raise_for_status()
+                    if parse == "json":
+                        return resp.json()
+                    if parse == "content":
+                        return resp.content
+                    if encoding:
+                        return resp.content.decode(encoding, errors="ignore")
+                    return resp.text
+        except ProviderCircuitOpenError as exc:
             last_err = exc
             break
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            last_err = TimeoutError("market-data retry budget exhausted")
-            break
-        try:
-            with httpx.Client(
-                follow_redirects=follow_redirects,
-                timeout=min(timeout, remaining),
-                headers=headers,
-                trust_env=trust_env,
-                verify=verify,
-                **({"proxy": proxy} if proxy else {}),
-            ) as client:
-                if form_body is not None:
-                    resp = client.post(url, params=params, data=form_body)
-                else:
-                    resp = client.post(url, params=params, json=json_body)
-                resp.raise_for_status()
-                if parse == "json":
-                    return resp.json()
-                if parse == "content":
-                    return resp.content
-                if encoding:
-                    return resp.content.decode(encoding, errors="ignore")
-                return resp.text
         except Exception as exc:  # noqa: BLE001 - provider failures return None and are logged
             last_err = exc
+            if (permit is not None and permit.stop_retry) or should_stop_retry(exc):
+                break
         if attempt < retries:
             delay = min(
                 backoff * (attempt + 1) + random.uniform(0, jitter),

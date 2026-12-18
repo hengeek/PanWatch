@@ -23,8 +23,9 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from marketdata.errors import VendorError
 from marketdata.symbol import Market, Symbol
@@ -41,6 +42,14 @@ _PROCESS_LOCK_HANDLE = None
 _PROCESS_LOCK_PATH = ""
 _PROCESS_LOCK_PID = 0
 _PROCESS_BUSY_UNTIL = 0.0
+_DAILY_BUDGET_RESERVATION = 100
+_BAOSTOCK_DAILY_SAFETY_LIMIT = 40_000
+_DAILY_BUDGET_DAY = ""
+_DAILY_BUDGET_PATH = ""
+_DAILY_BUDGET_PID = 0
+_DAILY_BUDGET_LIMIT = 0
+_DAILY_BUDGET_REMAINING = 0
+_DAILY_BUDGET_LOCAL_LOCK = threading.Lock()
 
 
 class BaostockBlockedError(VendorError):
@@ -50,6 +59,16 @@ class BaostockBlockedError(VendorError):
         super().__init__(message)
         self.newly_blocked = newly_blocked
         self.circuit_open = circuit_open
+
+
+class BaostockDailyQuotaExceededError(BaostockBlockedError):
+    """PanWatch's daily request budget is exhausted; use another provider."""
+
+    def __init__(self, used: int, limit: int):
+        super().__init__(
+            f"BaoStock PanWatch 日请求预算已用尽 ({used}/{limit})，本日停止请求并使用备用源",
+            circuit_open=True,
+        )
 
 
 def _is_blocked(code: str, message: str) -> bool:
@@ -158,10 +177,54 @@ def _acquire_process_lock(config: dict):
 def _read_lock_state(handle) -> dict:
     handle.seek(0)
     try:
-        value = json.loads(handle.read() or "{}")
-        return value if isinstance(value, dict) else {}
-    except (json.JSONDecodeError, OSError):
-        return {}
+        raw = handle.read()
+        if not raw.strip():
+            raise BaostockBlockedError(
+                "BaoStock shared lock state is empty; refusing requests until it is repaired",
+                circuit_open=True,
+            )
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise BaostockBlockedError(
+                "BaoStock shared lock state has an invalid shape; refusing requests",
+                circuit_open=True,
+            )
+        has_budget_date = "daily_budget_date" in value
+        has_budget_count = "daily_budget_reserved" in value
+        if has_budget_date != has_budget_count:
+            raise BaostockBlockedError(
+                "BaoStock daily request budget state is incomplete; refusing requests",
+                circuit_open=True,
+            )
+        if has_budget_date and (
+            not isinstance(value.get("daily_budget_date"), str)
+            or isinstance(value.get("daily_budget_reserved"), bool)
+            or not isinstance(value.get("daily_budget_reserved"), int)
+            or value.get("daily_budget_reserved", 0) < 0
+        ):
+            raise BaostockBlockedError(
+                "BaoStock daily request budget state is invalid; refusing requests",
+                circuit_open=True,
+            )
+        if has_budget_date:
+            try:
+                date.fromisoformat(value["daily_budget_date"])
+            except ValueError as exc:
+                raise BaostockBlockedError(
+                    "BaoStock daily request budget date is invalid; refusing requests",
+                    circuit_open=True,
+                ) from exc
+        return value
+    except (json.JSONDecodeError, OSError) as exc:
+        if isinstance(exc, json.JSONDecodeError):
+            raise BaostockBlockedError(
+                "BaoStock shared lock state is corrupt; refusing requests until it is repaired",
+                circuit_open=True,
+            ) from exc
+        raise BaostockBlockedError(
+            "BaoStock shared lock state is unreadable; refusing requests",
+            circuit_open=True,
+        ) from exc
 
 
 def _write_lock_state(handle, state: dict) -> None:
@@ -205,6 +268,49 @@ def _check_block_circuit(handle) -> None:
             f"BaoStock 熔断中，预计 {remaining // 3600} 小时 {remaining % 3600 // 60} 分钟后再探测",
             circuit_open=True,
         )
+
+
+def consume_baostock_request(config: dict | None = None) -> None:
+    """Reserve one daily BaoStock query from the shared per-IP safety budget.
+
+    The lock file is already held for the lifetime of a BaoStock session. Calls
+    reserve in small chunks to avoid fsyncing the state file for every symbol;
+    unused reserved calls are conservatively counted if the process exits early.
+    """
+    global _DAILY_BUDGET_DAY, _DAILY_BUDGET_PATH, _DAILY_BUDGET_PID, _DAILY_BUDGET_LIMIT, _DAILY_BUDGET_REMAINING
+    handle = _PROCESS_LOCK_HANDLE
+    if handle is None:
+        raise VendorError("BaoStock daily request budget requires the shared session lock")
+    configured_limit = int((config or {}).get("max_requests_per_day") or _BAOSTOCK_DAILY_SAFETY_LIMIT)
+    limit = max(1, min(configured_limit, _BAOSTOCK_DAILY_SAFETY_LIMIT))
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+    path = _PROCESS_LOCK_PATH
+    pid = os.getpid()
+    with _DAILY_BUDGET_LOCAL_LOCK:
+        if (
+            _DAILY_BUDGET_DAY == today
+            and _DAILY_BUDGET_PATH == path
+            and _DAILY_BUDGET_PID == pid
+            and _DAILY_BUDGET_LIMIT == limit
+            and _DAILY_BUDGET_REMAINING > 0
+        ):
+            _DAILY_BUDGET_REMAINING -= 1
+            return
+
+        state = _read_lock_state(handle)
+        used = int(state.get("daily_budget_reserved") or 0) if state.get("daily_budget_date") == today else 0
+        if used >= limit:
+            raise BaostockDailyQuotaExceededError(used, limit)
+        reserve = min(_DAILY_BUDGET_RESERVATION, limit - used)
+        state["daily_budget_date"] = today
+        state["daily_budget_reserved"] = used + reserve
+        state["daily_budget_limit"] = limit
+        _write_lock_state(handle, state)
+        _DAILY_BUDGET_DAY = today
+        _DAILY_BUDGET_PATH = path
+        _DAILY_BUDGET_PID = pid
+        _DAILY_BUDGET_LIMIT = limit
+        _DAILY_BUDGET_REMAINING = reserve - 1
 
 
 def _is_beijing(symbol: Symbol) -> bool:
@@ -290,6 +396,7 @@ def _ensure_login(bs, config: dict | None = None) -> None:
     if handle is None:
         raise VendorError("BaoStock process lock is not held")
     _check_block_circuit(handle)
+    consume_baostock_request(config)
     result = bs.login()
     code = str(getattr(result, "error_code", "0"))
     if code != "0":
@@ -348,7 +455,8 @@ def _logout(bs) -> None:
     _release_process_lock()
 
 
-def _query(bs, symbol: Symbol, start_date: str, end_date: str) -> list[ValuationPoint]:
+def _query(bs, symbol: Symbol, start_date: str, end_date: str, config: dict | None = None) -> list[ValuationPoint]:
+    consume_baostock_request(config)
     result = bs.query_history_k_data_plus(
         _bs_code(symbol),
         _FIELDS,
@@ -396,7 +504,7 @@ class BaostockValuationVendor(ValuationHistoryVendor):
                 _ensure_login(bs, config)
                 for symbol in cn_symbols:
                     try:
-                        out.extend(_query(bs, symbol, start_date, end_date))
+                        out.extend(_query(bs, symbol, start_date, end_date, config))
                     except BaostockBlockedError:
                         raise
                     except VendorError:
@@ -404,7 +512,7 @@ class BaostockValuationVendor(ValuationHistoryVendor):
                         _logout(bs)
                         _acquire_process_lock(config)
                         _ensure_login(bs, config)
-                        out.extend(_query(bs, symbol, start_date, end_date))
+                        out.extend(_query(bs, symbol, start_date, end_date, config))
             except BaostockBlockedError as exc:
                 _handle_blocked_session(bs, config, exc)
                 raise

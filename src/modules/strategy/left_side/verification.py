@@ -58,12 +58,19 @@ def _query_provider(bs: Any, code: str, signal_date: str, today: str) -> dict[st
         finally:
             bs.logout()
 
-    with baostock_session(bs, get_baostock_lock_config()):
-        return _run_provider_queries(bs, code, signal_date, today)
+    config = get_baostock_lock_config()
+    with baostock_session(bs, config):
+        return _run_provider_queries(bs, code, signal_date, today, config)
 
 
-def _run_provider_queries(bs: Any, code: str, signal_date: str, today: str) -> dict[str, Any]:
-    from marketdata.vendors.baostock_valuation import BaostockBlockedError
+def _run_provider_queries(
+    bs: Any,
+    code: str,
+    signal_date: str,
+    today: str,
+    config: dict | None = None,
+) -> dict[str, Any]:
+    from marketdata.vendors.baostock_valuation import BaostockBlockedError, consume_baostock_request
 
     result: dict[str, Any] = {}
     queries = {
@@ -73,6 +80,8 @@ def _run_provider_queries(bs: Any, code: str, signal_date: str, today: str) -> d
     }
     for key, query in queries.items():
         try:
+            if config is not None:
+                consume_baostock_request(config)
             result[key] = _rows(query())
         except BaostockBlockedError:
             raise
@@ -85,6 +94,8 @@ def _run_provider_queries(bs: Any, code: str, signal_date: str, today: str) -> d
     result["current"] = []
     if expected:
         try:
+            if config is not None:
+                consume_baostock_request(config)
             result["current"] = _rows(bs.query_history_k_data_plus(code, "date,code,isST,tradestatus", start_date=expected, end_date=expected, frequency="d", adjustflag="3"))
         except BaostockBlockedError:
             raise
