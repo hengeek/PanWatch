@@ -16,8 +16,12 @@ from __future__ import annotations
 
 import importlib
 import logging
+import ssl
 from datetime import date, datetime
+from functools import lru_cache
 from pathlib import Path
+
+import certifi
 
 from marketdata.errors import VendorError
 from marketdata.http import market_get
@@ -54,6 +58,20 @@ _HEADERS = {
     ),
     "Referer": "https://www.swsresearch.com/institute_sw/home",
 }
+
+_SWS_INTERMEDIATE_CA = (
+    Path(__file__).resolve().parents[1]
+    / "certs"
+    / "GeoTrustG2TLSCNRSA4096SHA2562022CA1.pem"
+)
+
+
+@lru_cache(maxsize=1)
+def _default_verify_context() -> ssl.SSLContext:
+    """Use certifi roots plus SWS Research's omitted TLS intermediate CA."""
+    context = ssl.create_default_context(cafile=certifi.where())
+    context.load_verify_locations(cafile=str(_SWS_INTERMEDIATE_CA))
+    return context
 
 
 def _normalize_header(value) -> str:
@@ -135,7 +153,7 @@ def _read_bytes(config: dict, *, path_key: str = "xls_path", url_key: str = "xls
         parse="content",
         timeout=20.0,
         total_timeout=40.0,
-        verify=ca_bundle or True,
+        verify=ca_bundle or _default_verify_context(),
         symbol="sw-industry",
         log_label="申万行业分类",
     )

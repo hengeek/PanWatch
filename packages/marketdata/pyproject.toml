@@ -7,7 +7,7 @@ name = "marketdata"
 version = "0.1.0"
 description = "PanWatch 多市场行情数据抓取层(可插拔数据源)"
 requires-python = ">=3.10"
-dependencies = ["httpx>=0.24"]
+dependencies = ["certifi>=2023", "httpx>=0.24"]
 
 [project.optional-dependencies]
 yfinance = ["yfinance>=0.2"]
@@ -17,3 +17,6 @@ security_status = ["akshare>=1.20.7"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/marketdata"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/marketdata/certs/GeoTrustG2TLSCNRSA4096SHA2562022CA1.pem" = "marketdata/certs/GeoTrustG2TLSCNRSA4096SHA2562022CA1.pem"

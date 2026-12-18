@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextvars
 import logging
 import random
+import ssl
 import threading
 import time
 from contextlib import contextmanager
@@ -88,7 +89,7 @@ def market_download(
     log_label: str = "",
     trust_env: bool = True,
     follow_redirects: bool = True,
-    verify: bool = True,
+    verify: bool | str | ssl.SSLContext = True,
     proxy: str | None = None,
 ) -> str | None:
     """流式下载到 `dest`,避免大文件(如盘后包)整包进内存。
@@ -177,7 +178,7 @@ def market_get(
     raise_for_status: bool = True,
     trust_env: bool = True,
     follow_redirects: bool = True,
-    verify: bool = True,
+    verify: bool | str | ssl.SSLContext = True,
     proxy: str | None = None,
 ) -> Any | None:
     """走系统代理(env)+ 按 host 节流 + 退避重试。成功返回解析结果,失败返回 None 并打带来源日志。
@@ -259,7 +260,7 @@ def market_post(
     log_label: str = "",
     trust_env: bool = True,
     follow_redirects: bool = True,
-    verify: bool = True,
+    verify: bool | str | ssl.SSLContext = True,
     proxy: str | None = None,
 ) -> Any | None:
     """POST with the same proxy, host throttle, retry, and error reporting as ``market_get``.
