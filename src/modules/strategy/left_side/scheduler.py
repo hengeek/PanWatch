@@ -10,7 +10,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from src.modules.strategy.left_side import rankings, score_data, workflows
 from src.platform.persistence.database import SessionLocal
-from src.platform.persistence.models import LeftSideRankingSnapshot
+from src.platform.persistence.models import LeftSideExperimentAccount, LeftSideRankingSnapshot
 from src.platform.scheduling import trading_calendar
 
 logger = logging.getLogger(__name__)
@@ -20,7 +20,7 @@ _ENRICHMENT_RETRY_DELAY_SECONDS = 3
 
 
 class LeftSideStrategyScheduler:
-    """Run the full A-share observation scan and AI report once per day."""
+    """Run daily A-share research, simulation replay, and live add-on monitoring."""
 
     def __init__(self, timezone: str = "Asia/Shanghai"):
         self.scheduler = AsyncIOScheduler(timezone=timezone)
@@ -157,6 +157,72 @@ class LeftSideStrategyScheduler:
         except Exception:
             logger.exception("[左侧模拟盘中监控] 运行失败")
 
+    async def _run_daily_auto_simulation(self) -> None:
+        """Replay eligible left-side signals after the CN daily bars settle."""
+        if not trading_calendar.is_trading_day("CN"):
+            logger.debug("[左侧自动模拟] 今日 A 股休市，跳过每日模拟")
+            return
+
+        def list_active_accounts() -> list[tuple[str, str]]:
+            db = SessionLocal()
+            try:
+                return [
+                    (str(account.id), str(account.owner_id or "local-user"))
+                    for account in db.query(LeftSideExperimentAccount)
+                    .filter_by(status="active")
+                    .order_by(LeftSideExperimentAccount.created_at.asc())
+                    .all()
+                ]
+            finally:
+                db.close()
+
+        try:
+            accounts = await asyncio.to_thread(list_active_accounts)
+            if not accounts:
+                logger.info("[左侧自动模拟] 没有启用中的左侧实验账户")
+                return
+
+            from src.modules.strategy.left_side import notifications
+
+            for account_id, owner_id in accounts:
+                def run_account() -> dict:
+                    db = SessionLocal()
+                    try:
+                        return workflows.run_auto_experiment_day(db, account_id, owner_id)
+                    finally:
+                        db.close()
+
+                try:
+                    result = await asyncio.to_thread(run_account)
+                except ValueError as exc:
+                    logger.info("[左侧自动模拟] 账户跳过: account_id=%s reason=%s", account_id, exc)
+                    continue
+                except Exception:
+                    logger.exception("[左侧自动模拟] 账户运行失败: account_id=%s", account_id)
+                    continue
+
+                summary = result.get("signal_summary") or {}
+                logger.info(
+                    "[左侧自动模拟] 每日执行完成: account_id=%s complete=%s processed_to=%s buys=%s sells=%s scored=%s qualified=%s risk_passed=%s risk_blocked=%s",
+                    account_id,
+                    bool(result.get("replay_complete")),
+                    result.get("processed_to") or result.get("last_simulated_date") or "",
+                    result.get("buys_created", 0),
+                    result.get("sells_created", 0),
+                    summary.get("scored_candidates", 0),
+                    summary.get("score_qualified_candidates", 0),
+                    summary.get("risk_qualified_candidates", 0),
+                    summary.get("risk_blocked_candidates", 0),
+                )
+
+                db = SessionLocal()
+                try:
+                    await notifications.send_run_summary(db, account_id, owner_id, result)
+                finally:
+                    db.close()
+        except Exception:
+            logger.exception("[左侧自动模拟] 每日任务运行失败")
+
     def start(self) -> None:
         self.scheduler.add_job(
             self._run_daily_refresh,
@@ -169,6 +235,19 @@ class LeftSideStrategyScheduler:
             coalesce=True,
             max_instances=1,
             misfire_grace_time=300,
+        )
+        self.scheduler.add_job(
+            self._run_daily_auto_simulation,
+            "cron",
+            hour=16,
+            minute=30,
+            timezone="Asia/Shanghai",
+            id="left_side_daily_auto_paper_simulation",
+            name="左侧模拟每日自动扫描与执行",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+            misfire_grace_time=3600,
         )
         self.scheduler.add_job(
             self._run_live_addition_monitor,
@@ -185,7 +264,7 @@ class LeftSideStrategyScheduler:
         from src.platform.scheduling.scheduler_registry import register
 
         register("left_side_strategy", self.scheduler)
-        logger.info("左侧策略定时任务已启动（每天 08:00 刷新；A 股盘中每 60 秒监控实时 PE 加仓；使用应用时区）")
+        logger.info("左侧策略定时任务已启动（每天 08:00 刷新；A 股交易日 16:30 自动模拟；盘中每 60 秒监控实时 PE 加仓）")
 
     def shutdown(self) -> None:
         try:

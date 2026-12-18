@@ -89,7 +89,7 @@ export const leftSide = {
     unavailable: 'Unavailable',
     missingValuation: 'No valid valuation for: {{symbols}}',
     automaticRulesTitle: 'Automatic trading rules',
-    automaticRulesSummary: 'Run replays saved left-side AI score signals and simulates buys at the next A-share session open. Active accounts check fresh quotes every 60 seconds during market hours. The add-on threshold uses the live P/E in the latest quote when the trigger is checked, never the P/E at entry. If the loss percentage strictly exceeds that live P/E (for example, P/E 20 and loss >20%), one add-on is simulated at the current quote. Pausing the account stops this monitor.',
+    automaticRulesSummary: 'Active accounts automatically replay completed daily bars at 16:30 China time on each A-share trading day; you can also scan now. Qualified AI score signals are simulated at the open of the first completed trading day after the score date. During market hours, accounts check fresh quotes every 60 seconds. The add-on threshold uses the live P/E in the latest quote when the trigger is checked, never the P/E at entry. If the loss percentage strictly exceeds that live P/E (for example, P/E 20 and loss >20%), one add-on is simulated at the current quote. Pausing the account stops automatic replay and live monitoring.',
     automaticScoreRule: 'Composite score >90 and verified risk checks',
     automaticOrderRule: 'Each buy, including an add-on, ≤ CNY 5,000',
     automaticTakeProfitRule: 'Fixed 3% take-profit',
