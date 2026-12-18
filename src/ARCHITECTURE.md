@@ -55,6 +55,10 @@ web ───────────────► modules ──────�
 | `observability/` | 日志上下文、trace、指标导出 | 领域指标推导 |
 | `runtime/` | 进程配置、环境变量与其他横切运行期设置 | 产品业务规则 |
 
+`platform/marketdata` 配置 `packages/marketdata` 的供应商请求状态目录，使跨入口、跨进程的
+节流与熔断状态写入 `DATA_DIR/marketdata-cache/provider-request-state`。外部页面接口使用保守的
+本地请求间隔；BaoStock 使用共享会话锁和每日内部请求预算，预算达到上限后由行情主备路由切换来源。
+
 ## `modules/`：业务能力
 
 一个一级目录拥有一个产品能力。推荐但非强制的内部结构：
@@ -75,8 +79,8 @@ web ───────────────► modules ──────�
 | --- | --- | --- |
 | `assistant` | 对话、任务快照、PanAgent host adapter、已批准工具 | `AssistantService` |
 | `automation` | 定时分析 Agent、运行记录、TradingAgents、AgentScheduler | agent service / scheduler |
-| `market` | 标的、采集编排、新闻、K 线上下文、价格告警 | market/alert service |
-| `portfolio` | 账户、仓位、诊断、业绩基准 | `PortfolioService` |
+| `market` | 标的、采集编排、新闻、K 线上下文、价格告警 | instrument / market / alert service |
+| `portfolio` | 账户、仓位、诊断、业绩基准、截图导入 | `PortfolioService` / screenshot import service |
 | `research` | 分析历史、上下文、证据、结果评估、signals | research/context service |
 | `strategy` | 因子、信号、候选标的、校准、backtest | strategy service |
 | `paper_trading` | 模拟盘执行、账本、分配、通知 | paper-trading service |
@@ -94,8 +98,10 @@ Agent 执行循环。`bootstrap` 中只保留确有启动期职责的文件；�
 
 应用组装由 `bootstrap/application.py` 负责；业务 router 位于各自模块的
 `api/` 包，而非集中到新的 `web/api` 目录。例如，`modules/market/api/` 拥有
-行情、K 线、标的、新闻和价格告警接口；`modules/portfolio/api/` 拥有账户、历史和
-仪表盘接口。
+行情、K 线、标的、新闻和价格告警接口；`modules/portfolio/api/` 拥有账户、历史、
+仪表盘和持仓截图导入接口。其他业务模块通过 `modules/market/instrument_service.py`
+查询唯一目录匹配，或在调用方事务中暂存标的档案；持仓与关注的成员切换通过
+`modules/market/watchlist_service.py` 的公开操作完成。
 
 `web/` 只保留跨模块复用的 HTTP 技术组件，例如响应包装中间件。每个业务 router
 仅负责：

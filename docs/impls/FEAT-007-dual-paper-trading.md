@@ -170,7 +170,7 @@ A 股日线 · 已处理至 YYYY-MM-DD
 
 | 范围 | 预计文件 | 职责 |
 |---|---|---|
-| 左侧执行与迁移 | `src/modules/strategy/left_side/workflows.py`、`src/modules/strategy/left_side/api.py`、`src/modules/strategy/left_side/notifications.py`、`src/platform/persistence/models.py`、对应 migration/注册表 | 自动筛选评分与风险通过的信号、回放日线、记录成交与净值摘要，管理左侧账户专属通知和重置 |
+| 左侧执行与迁移 | `src/modules/strategy/left_side/workflows.py`、`src/modules/strategy/left_side/scheduler.py`、`src/modules/strategy/left_side/api.py`、`src/modules/strategy/left_side/notifications.py`、`src/platform/persistence/models.py`、对应 migration/注册表 | 定时扫描活跃账户，自动筛选评分与风险通过的信号、回放日线、记录成交与净值摘要，管理左侧账户专属通知和重置 |
 | 左侧 API 类型 | `frontend/packages/api/src/left-side.ts` | 为账户、计划、持仓、成交、通知配置、重置和执行响应补齐明确类型 |
 | 模拟盘导航与路由 | `frontend/src/App.tsx`、页面加载器/路由配置及必要的页面布局 | 两个同级深链视图，旧地址兼容 |
 | 左侧模拟页面 | 新增 `frontend/src/pages/LeftSidePaperTrading.tsx`；按需调整 `PaperTrading.tsx` | 呈现左侧账户、自动交易规则、运行结果、持仓和成交，不改市场模拟规则 |
@@ -181,6 +181,7 @@ P1 先完成左侧按日回放、快照和回撤接口；P2 接入页面；P3 �
 ## 验证计划
 
 - 后端：左侧服务测试覆盖评分严格 `>90`、风险门槛、无需计划审批、账户所有者隔离、暂停账户、账户创建配置、日线按日期推进、创建日边界、重复调用幂等、每笔 5,000 元/100 股限制、缺失日线估值、回撤、重置隔离和按账户保存通知设置。
+- 调度器：验证每日自动回放仅在 A 股交易日 16:30（Asia/Shanghai）注册，活跃账户逐个执行，暂停账户与休市日跳过，单账户失败不阻断其他账户。
 - API：响应能区分处理区间、成交、跳过原因、估值完整性；市场模拟现有 API 与数据结果不变。
 - 前端：API 类型检查、路由刷新与浏览器历史、视图只挂载一个页面、模拟账户隔离、执行结果提示和空状态。
 - 自动检查依据 `foundry.json`、`Makefile` 与 CI 的真实配置选择；发布前按 PR 规范运行受影响检查。

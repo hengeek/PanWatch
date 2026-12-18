@@ -21,7 +21,7 @@
 | [FEAT-004](FEAT-004-opportunity-stock-analysis.md) | 机会信号单股分析页 | in_progress | hengeek | [实施方案](../impls/FEAT-004-opportunity-stock-analysis.md) | 2026-12-16 |
 | [FEAT-005](FEAT-005-watchlist-baseline-performance.md) | 关注加入时价格与以来涨跌 | in_progress | hengeek | [实施方案](../impls/FEAT-005-watchlist-baseline-performance.md) | 2026-12-16 |
 | [FEAT-006](FEAT-006-opportunity-center.md) | 机会中心并列视图 | in_progress | hengeek | [实施方案](../impls/FEAT-006-opportunity-center.md) | 2026-12-17 |
-| [FEAT-007](FEAT-007-dual-paper-trading.md) | 双策略模拟盘页面 | in_progress | hengeek | [实施方案](../impls/FEAT-007-dual-paper-trading.md) | 2026-12-17 |
+| [FEAT-007](FEAT-007-dual-paper-trading.md) | 双策略模拟盘页面 | in_progress | hengeek | [实施方案](../impls/FEAT-007-dual-paper-trading.md) | 2026-12-18 |
 | [FEAT-008](FEAT-008-left-side-financial-sector-models.md) | 左侧策略金融行业财务专项评分 | in_progress | hengeek | [实施方案](../impls/FEAT-008-left-side-financial-sector-models.md) | 2026-12-17 |
 | [FEAT-009](FEAT-009-left-side-score-data-provenance.md) | 左侧评分数据来源与缺项展示 | in_progress | hengeek | [实施方案](../impls/FEAT-009-left-side-score-data-provenance.md) | 2026-12-17 |
 | [FEAT-010](FEAT-010-ai-position-screenshot-import.md) | AI 识别持仓截图并导入 | in_progress | hengeek | [实施方案](../impls/FEAT-010-ai-position-screenshot-import.md) | 2026-12-18 |
