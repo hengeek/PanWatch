@@ -17,16 +17,16 @@ export default function PaperTradingLayoutPage() {
         </div>
         <nav aria-label={tr('paperSimulation.tabs.label')} className="flex gap-2 overflow-x-auto scrollbar-none">
           <NavLink
-            to="/paper-trading/market"
-            className={({ isActive }) => `shrink-0 rounded-xl border px-3 py-2 text-sm font-medium transition-colors ${isActive ? 'border-primary/30 bg-primary/10 text-foreground' : 'border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground'}`}
-          >
-            {tr('paperSimulation.tabs.market')}
-          </NavLink>
-          <NavLink
             to="/paper-trading/left-side"
             className={({ isActive }) => `shrink-0 rounded-xl border px-3 py-2 text-sm font-medium transition-colors ${isActive ? 'border-primary/30 bg-primary/10 text-foreground' : 'border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground'}`}
           >
             {tr('paperSimulation.tabs.leftSide')}
+          </NavLink>
+          <NavLink
+            to="/paper-trading/market"
+            className={({ isActive }) => `shrink-0 rounded-xl border px-3 py-2 text-sm font-medium transition-colors ${isActive ? 'border-primary/30 bg-primary/10 text-foreground' : 'border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground'}`}
+          >
+            {tr('paperSimulation.tabs.market')}
           </NavLink>
         </nav>
       </header>

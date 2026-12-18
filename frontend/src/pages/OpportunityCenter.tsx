@@ -18,7 +18,7 @@ export default function OpportunityCenterPage() {
   const { t } = useTranslation('navigation')
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedView = searchParams.get('view') || ''
-  const view: OpportunityCenterView = requestedView === 'left-side' ? 'left-side' : 'market'
+  const view: OpportunityCenterView = requestedView === 'market' ? 'market' : 'left-side'
   const [visitedViews, setVisitedViews] = useState<Set<OpportunityCenterView>>(() => new Set([view]))
 
   useEffect(() => {
@@ -42,27 +42,27 @@ export default function OpportunityCenterPage() {
     <Tabs value={view} onValueChange={selectView} className="w-full">
       <div className="mx-auto w-full max-w-[1560px]">
         <TabsList aria-label={t('items.opportunityViews')} className="grid w-full grid-cols-2 rounded-xl border border-border/60 bg-card p-1 sm:w-fit sm:min-w-[320px]">
-          <TabsTrigger value="market" className="h-10 rounded-lg px-4 text-sm font-semibold">
-            {t('items.marketOpportunities')}
-          </TabsTrigger>
           <TabsTrigger value="left-side" className="h-10 rounded-lg px-4 text-sm font-semibold">
             {t('items.leftSideTrading')}
           </TabsTrigger>
+          <TabsTrigger value="market" className="h-10 rounded-lg px-4 text-sm font-semibold">
+            {t('items.marketOpportunities')}
+          </TabsTrigger>
         </TabsList>
       </div>
-
-      <TabsContent forceMount value="market" hidden={view !== 'market'} className="mx-auto mt-4 w-full max-w-[1560px]">
-        {visitedViews.has('market') && (
-          <Suspense fallback={<RouteLoadingFallback />}>
-            <MarketOpportunitiesPage active={view === 'market'} />
-          </Suspense>
-        )}
-      </TabsContent>
 
       <TabsContent forceMount value="left-side" hidden={view !== 'left-side'} className="mx-auto mt-4 w-full max-w-[1560px]">
         {visitedViews.has(LEFT_SIDE_VIEW) && (
           <Suspense fallback={<RouteLoadingFallback />}>
             <LeftSideTradingPage active={view === 'left-side'} />
+          </Suspense>
+        )}
+      </TabsContent>
+
+      <TabsContent forceMount value="market" hidden={view !== 'market'} className="mx-auto mt-4 w-full max-w-[1560px]">
+        {visitedViews.has('market') && (
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <MarketOpportunitiesPage active={view === 'market'} />
           </Suspense>
         )}
       </TabsContent>

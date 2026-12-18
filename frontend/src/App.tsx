@@ -313,10 +313,10 @@ function App() {
               <Route path="/evaluations" element={<EvaluationsPage />} />
               <Route path="/history" element={<HistoryPage />} />
               <Route path="/paper-trading" element={<PaperTradingLayoutPage />}>
-                <Route index element={<Navigate to="/paper-trading/market" replace />} />
+                <Route index element={<Navigate to="/paper-trading/left-side" replace />} />
                 <Route path="market" element={<PaperTradingPage />} />
                 <Route path="left-side" element={<LeftSidePaperTradingPage />} />
-                <Route path="*" element={<Navigate to="/paper-trading/market" replace />} />
+                <Route path="*" element={<Navigate to="/paper-trading/left-side" replace />} />
               </Route>
               <Route path="/strategy-lab" element={<Navigate to="/opportunities?view=left-side" replace />} />
               <Route path="/alerts" element={<PriceAlertsPage />} />
