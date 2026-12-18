@@ -1320,7 +1320,9 @@ export default function StockInsightModal(props: {
         }
       }
 
-      if (elapsedMs >= 180_000) {
+      // Intraday research now has a 5-minute backend deadline; leave a short
+      // polling margin for the completion status and suggestion persistence.
+      if (elapsedMs >= 330_000) {
         terminalFailure(tr('cards.generationTimedOut'))
         return
       }

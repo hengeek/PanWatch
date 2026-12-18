@@ -106,7 +106,7 @@ def test_templates_validate_dependencies_and_preserve_explicit_global_budget_cap
 def test_session_deadline_defaults_leave_headroom_for_slow_providers():
     assert validate_config({}, 'premarket_outlook')[1].deadline_seconds == 480
     assert validate_config({}, 'daily_report')[1].deadline_seconds == 600
-    assert validate_config({}, 'intraday_monitor')[1].deadline_seconds == 120
+    assert validate_config({}, 'intraday_monitor')[1].deadline_seconds == 300
 
 
 @pytest.mark.parametrize(('name', 'default_budget_enabled'), [
