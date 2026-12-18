@@ -52,7 +52,7 @@ export default function DiscoveryPanel({ monitorStocks, portfolioSummary: portfo
   useEffect(() => {
     if (discoverTab !== 'stocks' || stocksMode !== 'for_you' || watchlist !== null) return
     let alive = true
-    dashboardApi.watchlist().then((value) => { if (alive) setWatchlist(value) }).catch(() => {})
+    dashboardApi.watchlist().then((value) => { if (alive) setWatchlist((value || []).filter((s) => s.watched !== false)) }).catch(() => {})
     return () => { alive = false }
   }, [discoverTab, stocksMode, watchlist])
 

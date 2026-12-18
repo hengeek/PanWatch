@@ -1,8 +1,9 @@
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Plus, Trash2, Pencil, Search, X, TrendingUp, Bot, Play, RefreshCw, Wallet, PiggyBank, ArrowUpRight, ArrowDownRight, ArrowUpDown, Building2, ChevronDown, ChevronUp, ChevronRight, Cpu, Bell, Clock, Newspaper, ExternalLink, BarChart3, Brain, FolderKanban } from 'lucide-react'
+import { Plus, Trash2, Pencil, Search, X, TrendingUp, Bot, Play, RefreshCw, Wallet, PiggyBank, ArrowUpRight, ArrowDownRight, ArrowUpDown, Building2, ChevronDown, ChevronUp, ChevronRight, Cpu, Bell, Clock, Newspaper, ExternalLink, BarChart3, Brain, FolderKanban, ImagePlus } from 'lucide-react'
 import { fetchAPI, stocksApi, type AIService, type NotifyChannel } from '@panwatch/api'
+import type { WatchGroup } from '@panwatch/api/watch-groups'
 import { klinesApi } from '@panwatch/api/klines'
 import { useLocalStorage } from '@/lib/utils'
 import {
@@ -17,6 +18,7 @@ import { Button } from '@panwatch/base-ui/components/ui/button'
 import { Input } from '@panwatch/base-ui/components/ui/input'
 import { Label } from '@panwatch/base-ui/components/ui/label'
 import { Switch } from '@panwatch/base-ui/components/ui/switch'
+import { Checkbox } from '@panwatch/base-ui/components/ui/checkbox'
 import { Badge } from '@panwatch/base-ui/components/ui/badge'
 import { Skeleton } from '@panwatch/base-ui/components/ui/skeleton'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@panwatch/base-ui/components/ui/dialog'
@@ -41,11 +43,16 @@ import type { AgentResult, StockAgentInfo, Stock, Account, AgentConfig, Schedule
 import { AccountDialog } from '@/components/portfolio/AccountDialog'
 import { NewsDialog } from '@/components/portfolio/NewsDialog'
 import { PositionDialog } from '@/components/portfolio/PositionDialog'
+import { PositionScreenshotImportDialog } from '@/components/portfolio/PositionScreenshotImportDialog'
 import { useQuoteRefresh } from '@/hooks/useQuoteRefresh'
 import WatchGroupsManager from '@/components/portfolio/WatchGroupsManager'
+import { BatchPositionDialog } from '@/components/portfolio/BatchPositionDialog'
+import { BatchWatchGroupDialog } from '@/components/portfolio/BatchWatchGroupDialog'
 
 const emptyStockForm: StockForm = { symbol: '', name: '', market: 'CN', asset_type: 'stock', watch_price: '' }
 const emptyAccountForm: AccountForm = { name: '', available_funds: '0' }
+type PositionSortField = 'pnl' | 'daily_pnl' | 'change_pct'
+type PositionSortState = { field: PositionSortField; direction: 'ascending' | 'descending' } | null
 
 const buildQuoteItemsFrom = (stockList: Stock[], portfolio: PortfolioSummary | null): QuoteRequestItem[] => {
   const items: QuoteRequestItem[] = []
@@ -87,6 +94,16 @@ export default function StocksPage() {
   const agentName = (name: string, fallback?: string) => localizeAgentName(name, fallback, stockT)
   const [stocks, setStocks] = useState<Stock[]>([])
   const [watchGroupsManagerOpen, setWatchGroupsManagerOpen] = useState(false)
+  const [watchGroups, setWatchGroups] = useState<WatchGroup[]>([])
+  const [selectedPositionIds, setSelectedPositionIds] = useState<Set<number>>(new Set())
+  const [selectedWatchStockIds, setSelectedWatchStockIds] = useState<Set<number>>(new Set())
+  const positionSelectAllRef = useRef<HTMLInputElement>(null)
+  const watchSelectAllRef = useRef<HTMLInputElement>(null)
+  const [batchDeletingPositions, setBatchDeletingPositions] = useState(false)
+  const [batchDeletingWatchStocks, setBatchDeletingWatchStocks] = useState(false)
+  const [batchPositionOpen, setBatchPositionOpen] = useState(false)
+  const [batchPositionStocks, setBatchPositionStocks] = useState<Stock[]>([])
+  const [batchGroupOpen, setBatchGroupOpen] = useState(false)
   const [accounts, setAccounts] = useState<Account[]>([])
   const [agents, setAgents] = useState<AgentConfig[]>([])
   const [services, setServices] = useState<AIService[]>([])
@@ -164,6 +181,7 @@ export default function StocksPage() {
 
   // Position form
   const [positionDialogOpen, setPositionDialogOpen] = useState(false)
+  const [screenshotImportOpen, setScreenshotImportOpen] = useState(false)
   const [positionForm, setPositionForm] = useState<PositionForm>({ account_id: 0, stock_id: 0, cost_price: '', quantity: '', invested_amount: '', trading_style: '', stock_symbol: '', stock_name: '', stock_market: 'CN', stock_asset_type: 'stock' })
   const [editPositionId, setEditPositionId] = useState<number | null>(null)
   const [positionDialogAccountId, setPositionDialogAccountId] = useState<number | null>(null)
@@ -198,12 +216,53 @@ export default function StocksPage() {
 
   // Stock list filter
   const [stockListFilter, setStockListFilter] = useState('')  // '' = 全部, 'CN' = A股, 'HK' = 港股, 'US' = 美股
+  const [watchGroupFilter, setWatchGroupFilter] = useState<'all' | 'ungrouped' | number>('all')
   const [watchlistSort, setWatchlistSort] = useState<'default' | 'ascending' | 'descending'>('default')
   const cycleWatchlistSort = () => setWatchlistSort(current => current === 'default' ? 'ascending' : current === 'ascending' ? 'descending' : 'default')
+  const [positionSort, setPositionSort] = useState<PositionSortState>(null)
+  const cyclePositionSort = (field: PositionSortField) => setPositionSort(current => {
+    if (current?.field !== field) return { field, direction: 'descending' }
+    if (current.direction === 'descending') return { field, direction: 'ascending' }
+    return null
+  })
+  const sortedPositions = (positions: Position[]) => {
+    if (!positionSort) return positions
+    const { field, direction } = positionSort
+    return [...positions].sort((a, b) => {
+      const aValue = a[field]
+      const bValue = b[field]
+      const manualOrder = Number(a.sort_order || 0) - Number(b.sort_order || 0) || (a.id - b.id)
+      if (aValue == null || !Number.isFinite(aValue)) return bValue == null || !Number.isFinite(bValue) ? manualOrder : 1
+      if (bValue == null || !Number.isFinite(bValue)) return -1
+      const difference = direction === 'ascending' ? aValue - bValue : bValue - aValue
+      return difference || manualOrder
+    })
+  }
+  const positionSortLabel = (field: PositionSortField, label: string) => {
+    if (positionSort?.field !== field) return stockT('stocksPage.messages.positionSortDefault', { field: label })
+    return stockT(positionSort.direction === 'ascending' ? 'stocksPage.messages.positionSortAscending' : 'stocksPage.messages.positionSortDescending', { field: label })
+  }
+  const positionSortHeader = (field: PositionSortField, label: string) => {
+    const active = positionSort?.field === field
+    const sortLabel = positionSortLabel(field, label)
+    return (
+      <th aria-sort={active ? positionSort?.direction : 'none'} className="text-right px-4 py-2 text-[11px] font-semibold text-muted-foreground">
+        <button type="button" aria-label={sortLabel} title={sortLabel} onClick={() => cyclePositionSort(field)} className="inline-flex items-center justify-end gap-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm">
+          <span>{label}</span>
+          {active && positionSort?.direction === 'ascending'
+            ? <ChevronUp aria-hidden="true" className="h-3 w-3" />
+            : active
+              ? <ChevronDown aria-hidden="true" className="h-3 w-3" />
+              : <ArrowUpDown aria-hidden="true" className="h-3 w-3 opacity-50" />}
+        </button>
+      </th>
+    )
+  }
   const viewTab = tour?.active && ['stock', 'quote', 'analysis'].includes(tour.step || '') ? 'watchlist' : savedViewTab
   useEffect(() => {
     if (!tour?.active || !['stock', 'quote', 'analysis'].includes(tour.step || '')) return
     setStockListFilter('')
+    setWatchGroupFilter('all')
   }, [tour?.active, tour?.step])
   const [watchlistOnlyAlerts, setWatchlistOnlyAlerts] = useLocalStorage<boolean>('panwatch_watchlist_only_alerts', false)
 
@@ -433,6 +492,15 @@ export default function StocksPage() {
     const rows = await requestPriceAlerts(buildQuoteItems())
     setPriceAlertSummaryMap(toPriceAlertSummaryMap(rows))
   }, [buildQuoteItems, requestPriceAlerts])
+
+  const loadWatchGroups = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const result = await fetchAPI<{ items: WatchGroup[] }>('/watch-groups', { signal })
+      if (!signal?.aborted) setWatchGroups(result?.items || [])
+    } catch (error) {
+      if (!signal?.aborted) console.warn('加载关注分组失败:', error)
+    }
+  }, [])
 
   const loadConfigAsync = useCallback((signal?: AbortSignal): Promise<void> => {
     if (configLoadedRef.current) return Promise.resolve()
@@ -675,11 +743,12 @@ export default function StocksPage() {
   useEffect(() => {
     const controller = new AbortController()
     void loadInitialData(controller.signal)
+    void loadWatchGroups(controller.signal)
     return () => {
       controller.abort()
       initialLoadPromiseRef.current = null
     }
-  }, [loadInitialData])
+  }, [loadInitialData, loadWatchGroups])
 
   useEffect(() => {
     if (agentDialogStock) void loadConfigAsync()
@@ -868,6 +937,7 @@ export default function StocksPage() {
       toast(stockT('stocksPage.messages.stockDeleted'), 'success')
       setRemoveWatchStock(null)
       load()
+      void loadWatchGroups()
       // 价格提醒/关联配置会随股票删除，刷新一次避免 UI 残留。
       loadPortfolio()
     } catch (e) {
@@ -1043,7 +1113,6 @@ export default function StocksPage() {
           })
           stockId = newStock.id
           createdStock = { symbol: newStock.symbol, market: newStock.market }
-          load() // 刷新股票列表
         } catch {
           // 股票可能已存在，尝试获取（兼容并发创建/历史数据）。
           try {
@@ -1084,7 +1153,9 @@ export default function StocksPage() {
       }
       setPositionDialogOpen(false)
       if (createdStock) void loadNewStockSummary(createdStock)
-      loadPortfolio()
+      // Adding a holding changes the stock's watchlist membership on the server.
+      // Refresh both views so a watched stock disappears immediately.
+      await Promise.all([load(), loadPortfolio()])
       toast(editPositionId ? stockT('stocksPage.messages.positionUpdated') : stockT('stocksPage.messages.positionAdded'), 'success')
     } catch (e) {
       toast(e instanceof Error ? e.message : stockT('stocksPage.messages.savePositionFailed'), 'error')
@@ -1095,7 +1166,8 @@ export default function StocksPage() {
     if (!(await confirmAction(stockT('stocksPage.messages.deletePositionConfirm'), { destructive: true }))) return
     try {
       await fetchAPI(`/positions/${id}`, { method: 'DELETE' })
-      loadPortfolio()
+      // The last deleted holding returns to the watchlist; refresh that list too.
+      await Promise.all([load(), loadPortfolio()])
       toast(stockT('stocksPage.messages.positionDeleted'), 'success')
     } catch (e) {
       toast(e instanceof Error ? e.message : stockT('stocksPage.messages.deletePositionFailed'), 'error')
@@ -1353,18 +1425,65 @@ export default function StocksPage() {
     return (portfolio?.accounts || []).reduce((acc, a) => acc + (a.positions?.length || 0), 0)
   }, [portfolio])
 
-  const watchlistCount = useMemo(() => {
-    return stocks.length
-  }, [stocks])
+  // 关注列表只展示仍处于关注状态的标的；持仓中的标的（watched === false）只在持仓 Tab 展示。
+  const watchlistStocks = useMemo(() => stocks.filter(stock => stock.watched !== false), [stocks])
+  const watchlistStockIds = useMemo(() => new Set(watchlistStocks.map(stock => stock.id)), [watchlistStocks])
 
-  const filteredWatchlist = stocks
+  const watchlistCount = useMemo(() => {
+    return watchlistStocks.length
+  }, [watchlistStocks])
+
+  const watchGroupsByStockId = useMemo(() => {
+    const map = new Map<number, WatchGroup[]>()
+    for (const group of watchGroups) {
+      for (const member of group.members) {
+        const groups = map.get(member.stock_id)
+        if (groups) groups.push(group)
+        else map.set(member.stock_id, [group])
+      }
+    }
+    return map
+  }, [watchGroups])
+
+  const selectedWatchGroup = typeof watchGroupFilter === 'number'
+    ? watchGroups.find(group => group.id === watchGroupFilter) ?? null
+    : null
+
+  const selectedWatchGroupOrder = useMemo(() => {
+    if (!selectedWatchGroup) return null
+    return new Map(selectedWatchGroup.members.map(member => [member.stock_id, member.sort_order]))
+  }, [selectedWatchGroup])
+
+  const ungroupedWatchCount = useMemo(
+    () => watchlistStocks.filter(stock => !watchGroupsByStockId.has(stock.id)).length,
+    [watchlistStocks, watchGroupsByStockId],
+  )
+
+  useEffect(() => {
+    if (typeof watchGroupFilter === 'number' && !watchGroups.some(group => group.id === watchGroupFilter)) {
+      setWatchGroupFilter('all')
+    }
+  }, [watchGroups, watchGroupFilter])
+
+  const filteredWatchlist = watchlistStocks
     .filter(stock => !stockListFilter || stock.market === stockListFilter)
+    .filter(stock => {
+      if (watchGroupFilter === 'all') return true
+      const groups = watchGroupsByStockId.get(stock.id) || []
+      if (watchGroupFilter === 'ungrouped') return groups.length === 0
+      return groups.some(group => group.id === watchGroupFilter)
+    })
     .filter(stock => {
       if (tour?.active || !watchlistOnlyAlerts) return true
       const { suggestion } = getSuggestionForStock(stock.symbol, stock.market)
       return !!suggestion?.should_alert
     })
     .sort((a, b) => {
+      if (watchlistSort === 'default' && selectedWatchGroupOrder) {
+        const aOrder = selectedWatchGroupOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER
+        const bOrder = selectedWatchGroupOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER
+        return aOrder - bOrder || a.id - b.id
+      }
       const manualOrder = Number(a.sort_order || 0) - Number(b.sort_order || 0) || a.id - b.id
       if (watchlistSort === 'default') {
         const aTime = a.created_at ? Date.parse(a.created_at) : Number.NaN
@@ -1386,8 +1505,8 @@ export default function StocksPage() {
     })
 
   const watchlistSections = (() => {
-    if (watchlistSort !== 'default') {
-      return [{ key: 'all', date: null as string | null, items: filteredWatchlist }]
+    if (watchlistSort !== 'default' || selectedWatchGroup) {
+      return [{ key: selectedWatchGroup ? `group-${selectedWatchGroup.id}` : 'all', date: null as string | null, items: filteredWatchlist }]
     }
     const byDate = new Map<string, Stock[]>()
     for (const stock of filteredWatchlist) {
@@ -1401,6 +1520,151 @@ export default function StocksPage() {
       })
       .map(([date, items]) => ({ key: date || 'unknown', date, items }))
   })()
+
+  // ========== Batch selection ==========
+  const allPositions = useMemo(
+    () => (portfolio?.accounts || []).flatMap(account => account.positions || []),
+    [portfolio],
+  )
+  const selectedPositions = useMemo(
+    () => allPositions.filter(position => selectedPositionIds.has(position.id)),
+    [allPositions, selectedPositionIds],
+  )
+  const selectedPositionCount = selectedPositions.length
+  const allPositionsSelected = allPositions.length > 0 && selectedPositionCount === allPositions.length
+  const somePositionsSelected = selectedPositionCount > 0 && !allPositionsSelected
+
+  const selectedWatchStocks = useMemo(
+    () => watchlistStocks.filter(stock => selectedWatchStockIds.has(stock.id)),
+    [watchlistStocks, selectedWatchStockIds],
+  )
+  const selectedWatchCount = selectedWatchStocks.length
+  const allFilteredWatchSelected = filteredWatchlist.length > 0
+    && filteredWatchlist.every(stock => selectedWatchStockIds.has(stock.id))
+  const someFilteredWatchSelected = filteredWatchlist.some(stock => selectedWatchStockIds.has(stock.id))
+
+  useEffect(() => {
+    if (positionSelectAllRef.current) positionSelectAllRef.current.indeterminate = somePositionsSelected
+  }, [somePositionsSelected, viewTab])
+
+  useEffect(() => {
+    if (watchSelectAllRef.current) watchSelectAllRef.current.indeterminate = someFilteredWatchSelected && !allFilteredWatchSelected
+  }, [someFilteredWatchSelected, allFilteredWatchSelected, viewTab])
+
+  useEffect(() => {
+    const validIds = new Set(allPositions.map(position => position.id))
+    setSelectedPositionIds(previous => {
+      const next = new Set([...previous].filter(id => validIds.has(id)))
+      return next.size === previous.size ? previous : next
+    })
+  }, [allPositions])
+
+  useEffect(() => {
+    const validIds = new Set(watchlistStocks.map(stock => stock.id))
+    setSelectedWatchStockIds(previous => {
+      const next = new Set([...previous].filter(id => validIds.has(id)))
+      return next.size === previous.size ? previous : next
+    })
+  }, [watchlistStocks])
+
+  const togglePositionSelected = (id: number, checked: boolean) => {
+    setSelectedPositionIds(previous => {
+      const next = new Set(previous)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  const toggleAllPositions = (checked: boolean) => {
+    setSelectedPositionIds(checked ? new Set(allPositions.map(position => position.id)) : new Set())
+  }
+
+  const toggleWatchStockSelected = (id: number, checked: boolean) => {
+    setSelectedWatchStockIds(previous => {
+      const next = new Set(previous)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  const toggleAllFilteredWatch = (checked: boolean) => {
+    setSelectedWatchStockIds(previous => {
+      const next = new Set(previous)
+      for (const stock of filteredWatchlist) {
+        if (checked) next.add(stock.id)
+        else next.delete(stock.id)
+      }
+      return next
+    })
+  }
+
+  const handleBatchDeletePositions = async () => {
+    if (!selectedPositions.length || batchDeletingPositions) return
+    if (!(await confirmAction(stockT('stocksPage.batch.deletePositionsConfirm', { count: selectedPositions.length }), { destructive: true }))) return
+
+    setBatchDeletingPositions(true)
+    try {
+      const result = await fetchAPI<{ deleted: number }>('/positions/batch-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selectedPositions.map(position => position.id) }),
+      })
+      setSelectedPositionIds(new Set())
+      await Promise.all([load(), loadPortfolio()])
+      toast(stockT('stocksPage.batch.positionsDeleted', { count: result.deleted }), 'success')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : stockT('stocksPage.batch.deletePositionsFailed'), 'error')
+    } finally {
+      setBatchDeletingPositions(false)
+    }
+  }
+
+  const handleBatchDeleteWatchStocks = async () => {
+    if (!selectedWatchStocks.length || batchDeletingWatchStocks) return
+    if (!(await confirmAction(stockT('stocksPage.batch.deleteWatchStocksConfirm', { count: selectedWatchStocks.length }), { destructive: true }))) return
+
+    setBatchDeletingWatchStocks(true)
+    try {
+      const result = await fetchAPI<{ deleted: number }>('/stocks/batch-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selectedWatchStocks.map(stock => stock.id) }),
+      })
+      setSelectedWatchStockIds(new Set())
+      await Promise.all([load(), loadPortfolio(), loadWatchGroups()])
+      toast(stockT('stocksPage.batch.watchStocksDeleted', { count: result.deleted }), 'success')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : stockT('stocksPage.batch.deleteWatchStocksFailed'), 'error')
+    } finally {
+      setBatchDeletingWatchStocks(false)
+    }
+  }
+
+  const openBatchPositionDialog = () => {
+    if (!selectedWatchStocks.length) return
+    if (accounts.length === 0) {
+      openAccountDialog()
+      return
+    }
+    setBatchPositionStocks(selectedWatchStocks)
+    setBatchPositionOpen(true)
+  }
+
+  const handleBatchPositionsApplied = () => {
+    setSelectedWatchStockIds(new Set())
+    void load()
+    void loadPortfolio()
+  }
+
+  const openBatchGroupDialog = () => {
+    if (!selectedWatchStocks.length) return
+    setBatchGroupOpen(true)
+  }
+
+  const handleBatchGroupApplied = () => {
+    setSelectedWatchStockIds(new Set())
+    void loadWatchGroups()
+  }
 
   const toggleAccountExpanded = (id: number) => {
     setExpandedAccounts(prev => {
@@ -1468,7 +1732,6 @@ export default function StocksPage() {
           <h1 className="text-[18px] md:text-[22px] font-bold text-foreground tracking-tight shrink-0">{stockT('stocksPage.messages.portfolio')}</h1>
           {/* Desktop buttons + controls */}
           <div className="hidden md:flex items-center gap-3">
-            <Button variant="secondary" onClick={() => setWatchGroupsManagerOpen(true)}><FolderKanban className="w-4 h-4" />{stockT('stocksPage.watchGroups.title')}</Button>
             {/* Controls */}
             <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-accent/30">
               <div className="flex items-center gap-1.5">
@@ -1511,7 +1774,6 @@ export default function StocksPage() {
           </div>
           {/* Mobile buttons */}
           <div className="flex md:hidden items-center gap-1.5">
-            <Button aria-label={stockT('stocksPage.watchGroups.title')} variant="secondary" size="sm" className="h-8 w-8 p-0" onClick={() => setWatchGroupsManagerOpen(true)}><FolderKanban className="w-4 h-4" /></Button>
             <Button data-tour="refresh-quotes" aria-label={stockT('stocksPage.messages.refreshed')} variant="secondary" size="sm" className="h-8 w-8 p-0" onClick={handleRefresh} disabled={quotesLoading || tour?.busy}>
               <RefreshCw className={`w-4 h-4 ${quotesLoading ? 'animate-spin' : ''}`} />
             </Button>
@@ -1655,7 +1917,7 @@ export default function StocksPage() {
       ) : null}
 
       {/* Tabs: Positions / Watchlist */}
-      <div className="mb-4">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-accent/30">
           <button
             onClick={() => setViewTab('positions')}
@@ -1678,7 +1940,41 @@ export default function StocksPage() {
             {stockT('stocksPage.messages.watch')} <span className="ml-1 font-mono text-[11px] opacity-70">{watchlistCount}</span>
           </button>
         </div>
+        {viewTab === 'positions' && <Button variant="outline" size="sm" onClick={() => setScreenshotImportOpen(true)} disabled={!accounts.length}>
+          <ImagePlus className="mr-1.5 h-4 w-4" />{stockT('stocksPage.screenshotImport.title')}
+        </Button>}
       </div>
+
+      {viewTab === 'positions' && allPositions.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/40 bg-accent/15 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-foreground">
+              <Checkbox
+                ref={positionSelectAllRef}
+                checked={allPositionsSelected}
+                aria-label={stockT('stocksPage.batch.selectAll')}
+                disabled={batchDeletingPositions}
+                onChange={event => toggleAllPositions(event.target.checked)}
+              />
+              <span>{stockT('stocksPage.batch.selectAll')}</span>
+            </label>
+            <span className="text-[12px] text-muted-foreground">
+              {stockT('stocksPage.batch.selectedCount', { count: selectedPositionCount })}
+            </span>
+          </div>
+          {selectedPositionCount > 0 && (
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" size="sm" className="h-8 px-2 text-[11px]" onClick={() => setSelectedPositionIds(new Set())}>
+                {stockT('stocksPage.batch.clearSelection')}
+              </Button>
+              <Button variant="destructive" size="sm" className="h-8" onClick={() => void handleBatchDeletePositions()} disabled={batchDeletingPositions}>
+                <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                {batchDeletingPositions ? stockT('stocksPage.messages.processing') : stockT('stocksPage.batch.deletePositions')}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Add Stock Dialog */}
       <Dialog open={showStockForm} onOpenChange={(open) => { setShowStockForm(open); if (!open) { setSearchQuery(''); setSearchMarket('') } }}>
@@ -1919,29 +2215,29 @@ export default function StocksPage() {
                           <thead>
                             <tr className="border-b border-border/30 bg-accent/20">
                               <th className="text-left px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.stock')}</th>
-                              <th className="text-right px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.currentPrice')}</th>
-                              <th className="text-right px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.change')}</th>
-                              <th className="text-right px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.cost')}</th>
+                              {positionSortHeader('pnl', stockT('stocksPage.messages.pnl'))}
+                              {positionSortHeader('daily_pnl', stockT('stocksPage.messages.today'))}
+                              {positionSortHeader('change_pct', stockT('stocksPage.messages.change'))}
+                              <th className="text-right px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.cost')} / {stockT('stocksPage.messages.currentPrice')}</th>
                               <th className="text-right px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.holding')}</th>
-                              <th className="text-right px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.marketValue')}</th>
-                              <th className="text-right px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.pnl')}</th>
-                              <th className="text-right px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.today')}</th>
                               <th className="text-center px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.style')}</th>
                               <th className="text-left px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.agent')}</th>
+                              <th className="text-left px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.analysisSuggestion')}</th>
                               <th className="text-center px-4 py-2 text-[11px] font-semibold text-muted-foreground">{stockT('stocksPage.messages.actions')}</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {account.positions.map((pos, i) => {
+                            {sortedPositions(account.positions).map((pos, i) => {
                               const stock = stocks.find(s => s.id === pos.stock_id)
                               const badge = marketBadge(pos.market)
                               const isForeign = pos.market === 'HK' || pos.market === 'US'
                               const changeColor = marketSignTextClass(pos.change_pct)
                               const pnlColor = marketSignTextClass(pos.pnl)
+                              const { suggestion, kline } = getSuggestionForStock(pos.symbol, pos.market)
                               return (
                                 <tr
                                   key={pos.id}
-                                  draggable
+                                  draggable={!positionSort}
                                   onDragStart={(e) => {
                                     positionDragSnapshotRef.current = portfolioRaw ? JSON.parse(JSON.stringify(portfolioRaw)) : null
                                     setDraggingPositionId(pos.id)
@@ -1972,49 +2268,32 @@ export default function StocksPage() {
                                   className={`group hover:bg-accent/30 transition-colors ${i > 0 ? 'border-t border-border/20' : ''} ${draggingPositionId === pos.id ? 'opacity-60' : ''}`}
                                 >
                                   <td className="px-4 py-2.5">
-                                    <span className={`text-[9px] px-1 py-0.5 rounded mr-1.5 ${badge.style}`}>{badge.label}</span>
-                                    <span className="font-mono text-[12px] font-semibold text-foreground">
-                                      {pos.symbol}
-                                    </span>
-                                    <StockAnalysisLink symbol={pos.symbol} market={pos.market} name={pos.name} hasPosition assetType={pos.asset_type} className="ml-1.5 text-[12px] text-muted-foreground hover:text-primary hover:underline underline-offset-2">
-                                      {pos.name}
-                                      {pos.asset_type === 'etf' && <Badge variant="secondary" className="ml-1">{stockT('stocksPage.assetTypes.etf')}</Badge>}
-                                    </StockAnalysisLink>
-                                    {(() => {
-                                      const { suggestion, kline } = getSuggestionForStock(pos.symbol, pos.market)
-                                      return (suggestion || kline) ? (
-                                        <span className="ml-2">
-                                          <SuggestionBadge
-                                            suggestion={suggestion}
-                                            stockName={pos.name}
-                                            stockSymbol={pos.symbol}
-                                            kline={kline}
-                                            market={pos.market}
-                                            hasPosition={true}
-                                          />
-                                        </span>
-                                      ) : null
-                                    })()}
-                                  </td>
-                                  <td title={quoteHint(pos)} className={`px-4 py-2.5 text-right font-mono text-[12px] ${changeColor}`}>
-                                    {pos.current_price != null ? <span>{formatQuotePrice(pos.current_price, pos.asset_type, pos.market)}{isForeign ? (pos.market === 'HK' ? ' HKD' : ' USD') : ''}</span> : '—'}
-                                  </td>
-                                  <td title={quoteHint(pos)} className={`px-4 py-2.5 text-right font-mono text-[12px] ${changeColor}`}>
-                                    {pos.change_pct != null ? `${pos.change_pct >= 0 ? '+' : ''}${pos.change_pct.toFixed(2)}%` : '—'}
-                                  </td>
-                                  <td className="px-4 py-2.5 text-right font-mono text-[12px] text-muted-foreground">{formatPrice(pos.cost_price)}</td>
-                                  <td className="px-4 py-2.5 text-right font-mono text-[12px] text-muted-foreground">{pos.quantity}</td>
-                                  <td className="px-4 py-2.5 text-right font-mono text-[12px] text-muted-foreground">
-                                    {pos.market_value != null ? (
-                                      <div className="flex flex-col items-end">
-                                        {isForeign ? (
-                                          <>
-                                            <span>{formatMoney(pos.market_value)} {pos.market === 'HK' ? 'HKD' : 'USD'}</span>
-                                            {pos.market_value_cny && <span className="text-[10px] text-muted-foreground/60">≈{formatMoney(pos.market_value_cny)}</span>}
-                                          </>
-                                        ) : <span>{formatMoney(pos.market_value)}</span>}
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <Checkbox
+                                        checked={selectedPositionIds.has(pos.id)}
+                                        aria-label={stockT('stocksPage.batch.selectPosition', { name: `${pos.name} (${pos.symbol})` })}
+                                        disabled={batchDeletingPositions}
+                                        onChange={event => togglePositionSelected(pos.id, event.target.checked)}
+                                        onPointerDown={event => event.stopPropagation()}
+                                        onClick={event => event.stopPropagation()}
+                                        onDragStart={event => event.preventDefault()}
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                      <div className="min-w-0">
+                                        <div className="flex min-w-0 items-center">
+                                          <span className={`shrink-0 text-[9px] px-1 py-0.5 rounded mr-1.5 ${badge.style}`}>{badge.label}</span>
+                                          <span className="shrink-0 font-mono text-[12px] font-semibold text-foreground">{pos.symbol}</span>
+                                          <StockAnalysisLink symbol={pos.symbol} market={pos.market} name={pos.name} hasPosition assetType={pos.asset_type} className="ml-1.5 min-w-0 truncate text-[12px] text-muted-foreground hover:text-primary hover:underline underline-offset-2">
+                                            {pos.name}
+                                            {pos.asset_type === 'etf' && <Badge variant="secondary" className="ml-1">{stockT('stocksPage.assetTypes.etf')}</Badge>}
+                                          </StockAnalysisLink>
+                                        </div>
+                                        <div className="mt-0.5 truncate text-[11px] font-mono text-muted-foreground">
+                                          {stockT('stocksPage.messages.marketValue')} {pos.market_value != null ? (isForeign ? `${formatMoney(pos.market_value)} ${pos.market === 'HK' ? 'HKD' : 'USD'}` : formatMoney(pos.market_value)) : '—'}
+                                        </div>
                                       </div>
-                                    ) : '—'}
+                                      </div>
+                                    </div>
                                   </td>
                                   <td className={`px-4 py-2.5 text-right font-mono text-[12px] ${pnlColor}`}>
                                     {pos.pnl != null ? (
@@ -2032,6 +2311,16 @@ export default function StocksPage() {
                                       </div>
                                     ) : '—'}
                                   </td>
+                                  <td title={quoteHint(pos)} className={`px-4 py-2.5 text-right font-mono text-[12px] ${changeColor}`}>
+                                    {pos.change_pct != null ? `${pos.change_pct >= 0 ? '+' : ''}${pos.change_pct.toFixed(2)}%` : '—'}
+                                  </td>
+                                  <td className="px-4 py-2.5 text-right font-mono text-[12px] text-muted-foreground">
+                                    <div className="flex flex-col items-end">
+                                      <span>{formatPrice(pos.cost_price)}</span>
+                                      <span className="text-foreground">{pos.current_price != null ? formatQuotePrice(pos.current_price, pos.asset_type, pos.market) : '—'}</span>
+                                    </div>
+                                  </td>
+                                  <td className="px-4 py-2.5 text-right font-mono text-[12px] text-muted-foreground">{pos.quantity}</td>
                                   <td className="px-4 py-2.5 text-center">
                                     {pos.trading_style ? (
                                       <span className={`text-[10px] px-1.5 py-0.5 rounded ${pos.trading_style === 'short' ? 'bg-rose-500/10 text-rose-600' : pos.trading_style === 'long' ? 'bg-blue-500/10 text-blue-600' : 'bg-amber-500/10 text-amber-600'}`}>
@@ -2068,6 +2357,18 @@ export default function StocksPage() {
                                       </button>
                                     )}
                                   </td>
+                                  <td className="px-4 py-2.5 text-left align-middle">
+                                    {(suggestion || kline) ? (
+                                      <SuggestionBadge
+                                        suggestion={suggestion}
+                                        stockName={pos.name}
+                                        stockSymbol={pos.symbol}
+                                        kline={kline}
+                                        market={pos.market}
+                                        hasPosition={true}
+                                      />
+                                    ) : '—'}
+                                  </td>
                                   <td className="px-4 py-2.5 text-center">
                                     <div className="flex items-center justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                                       {(() => { const { suggestion, kline } = getSuggestionForStock(pos.symbol, pos.market); return (!suggestion && !kline) ? (
@@ -2098,7 +2399,7 @@ export default function StocksPage() {
 
                       {/* Mobile Cards */}
                       <div className="md:hidden divide-y divide-border/30">
-                        {account.positions.map(pos => {
+                        {sortedPositions(account.positions).map(pos => {
                           const stock = stocks.find(s => s.id === pos.stock_id)
                           const badge = marketBadge(pos.market)
                           const changeColor = marketSignTextClass(pos.change_pct)
@@ -2106,7 +2407,7 @@ export default function StocksPage() {
                           return (
                             <div
                               key={pos.id}
-                              draggable
+                              draggable={!positionSort}
                               onDragStart={(e) => {
                                 positionDragSnapshotRef.current = portfolioRaw ? JSON.parse(JSON.stringify(portfolioRaw)) : null
                                 setDraggingPositionId(pos.id)
@@ -2139,6 +2440,15 @@ export default function StocksPage() {
                               {/* Row 1: Stock info + Current price */}
                               <div className="flex items-center justify-between gap-2 mb-2">
                                 <div className="flex items-center gap-1.5 min-w-0">
+                                  <Checkbox
+                                    checked={selectedPositionIds.has(pos.id)}
+                                    aria-label={stockT('stocksPage.batch.selectPosition', { name: `${pos.name} (${pos.symbol})` })}
+                                    disabled={batchDeletingPositions}
+                                    onChange={event => togglePositionSelected(pos.id, event.target.checked)}
+                                    onPointerDown={event => event.stopPropagation()}
+                                    onClick={event => event.stopPropagation()}
+                                    onDragStart={event => event.preventDefault()}
+                                  />
                                   <span className={`shrink-0 text-[9px] px-1 py-0.5 rounded ${badge.style}`}>{badge.label}</span>
                                   <span className="shrink-0 font-mono text-[12px] font-semibold text-foreground">
                                     {pos.symbol}
@@ -2153,9 +2463,9 @@ export default function StocksPage() {
                                     </span>
                                   )}
                                 </div>
-                                <div title={quoteHint(pos)} className={`font-mono text-[13px] font-medium whitespace-nowrap shrink-0 ${changeColor}`}>
+                                <div title={quoteHint(pos)} className="font-mono text-[13px] font-medium whitespace-nowrap shrink-0 text-foreground">
                                   {pos.current_price != null ? formatQuotePrice(pos.current_price, pos.asset_type, pos.market) : '—'}
-                                  <span className="text-[11px] ml-1">{pos.change_pct != null ? `${pos.change_pct >= 0 ? '+' : ''}${pos.change_pct.toFixed(2)}%` : '—'}</span>
+                                  <span className={`text-[11px] ml-1 ${changeColor}`}>{pos.change_pct != null ? `${pos.change_pct >= 0 ? '+' : ''}${pos.change_pct.toFixed(2)}%` : '—'}</span>
                                 </div>
                               </div>
                               {/* Row 2 (Suggestion badge, dedicated row to avoid wrapping mess) */}
@@ -2177,12 +2487,10 @@ export default function StocksPage() {
                               {/* Row 3: Stats grid (4 cols, whitespace-nowrap to prevent "万" wrapping) */}
                               <div className="grid grid-cols-4 gap-2 text-[11px]">
                                 <div className="min-w-0">
-                                  <div className="text-[10px] text-muted-foreground">{stockT('stocksPage.messages.cost')}</div>
-                                  <div className="font-mono text-foreground truncate" title={String(pos.cost_price)}>{formatPrice(pos.cost_price)}</div>
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="text-[10px] text-muted-foreground">{stockT('stocksPage.messages.quantity')}</div>
-                                  <div className="font-mono text-foreground truncate" title={String(pos.quantity)}>{pos.quantity}</div>
+                                  <div className="text-[10px] text-muted-foreground">{stockT('stocksPage.messages.marketValue')}</div>
+                                  <div className="font-mono text-foreground truncate" title={String(pos.market_value ?? '')}>
+                                    {pos.market_value != null ? formatMoney(pos.market_value) : '—'}
+                                  </div>
                                 </div>
                                 <div className="min-w-0">
                                   <div className="text-[10px] text-muted-foreground">{stockT('stocksPage.messages.pnl')}</div>
@@ -2200,6 +2508,16 @@ export default function StocksPage() {
                                   <div className={`font-mono whitespace-nowrap ${marketSignTextClass(pos.daily_pnl)}`}>
                                     {pos.daily_pnl != null ? `${pos.daily_pnl >= 0 ? '+' : ''}${formatMoney(pos.daily_pnl)}` : '—'}
                                   </div>
+                                  {pos.daily_pnl_pct != null && (
+                                    <div className={`text-[10px] font-mono ${marketSignTextClass(pos.daily_pnl)} opacity-80`}>
+                                      {pos.daily_pnl_pct >= 0 ? '+' : ''}{pos.daily_pnl_pct.toFixed(2)}%
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-[10px] text-muted-foreground">{stockT('stocksPage.messages.cost')} / {stockT('stocksPage.messages.currentPrice')}</div>
+                                  <div className="font-mono text-foreground truncate" title={String(pos.cost_price)}>{formatPrice(pos.cost_price)}</div>
+                                  <div className="font-mono text-foreground truncate">{pos.current_price != null ? formatQuotePrice(pos.current_price, pos.asset_type, pos.market) : '—'}</div>
                                 </div>
                               </div>
                               {/* Row 4: Actions */}
@@ -2274,10 +2592,10 @@ export default function StocksPage() {
                 <span className="hidden sm:inline">{stockT('stocksPage.messages.addStock')}</span>
               </Button>
               {[
-                { value: '', label: stockT('stocksPage.markets.all'), count: stocks.length },
-                { value: 'CN', label: stockT('stocksPage.markets.cn'), count: stocks.filter(s => s.market === 'CN').length },
-                { value: 'HK', label: stockT('stocksPage.markets.hk'), count: stocks.filter(s => s.market === 'HK').length },
-                { value: 'US', label: stockT('stocksPage.markets.us'), count: stocks.filter(s => s.market === 'US').length },
+                { value: '', label: stockT('stocksPage.markets.all'), count: watchlistStocks.length },
+                { value: 'CN', label: stockT('stocksPage.markets.cn'), count: watchlistStocks.filter(s => s.market === 'CN').length },
+                { value: 'HK', label: stockT('stocksPage.markets.hk'), count: watchlistStocks.filter(s => s.market === 'HK').length },
+                { value: 'US', label: stockT('stocksPage.markets.us'), count: watchlistStocks.filter(s => s.market === 'US').length },
               ].map(opt => (
                 <button
                   key={opt.value}
@@ -2323,7 +2641,90 @@ export default function StocksPage() {
               </button>
             </div>
           </div>
-          {stocks.length === 0 ? (
+          <div className="mb-3 flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
+            {watchGroups.length > 0 && (
+              <>
+                <button
+                type="button"
+                onClick={() => setWatchGroupFilter('all')}
+                className={`shrink-0 rounded px-2 py-0.5 text-[11px] transition-colors ${
+                  watchGroupFilter === 'all'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-accent/50 text-muted-foreground hover:bg-accent'
+                }`}
+              >
+                {stockT('stocksPage.watchGroups.allGroups')} ({watchlistStocks.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setWatchGroupFilter('ungrouped')}
+                className={`shrink-0 rounded px-2 py-0.5 text-[11px] transition-colors ${
+                  watchGroupFilter === 'ungrouped'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-accent/50 text-muted-foreground hover:bg-accent'
+                }`}
+              >
+                {stockT('stocksPage.watchGroups.ungrouped')} ({ungroupedWatchCount})
+              </button>
+              {watchGroups.map(group => (
+                <button
+                  key={group.id}
+                  type="button"
+                  onClick={() => setWatchGroupFilter(group.id)}
+                  className={`max-w-[160px] shrink-0 truncate rounded px-2 py-0.5 text-[11px] transition-colors ${
+                    watchGroupFilter === group.id
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-accent/50 text-muted-foreground hover:bg-accent'
+                  }`}
+                  title={group.name}
+                >
+                  {group.name} ({group.members.filter(member => watchlistStockIds.has(member.stock_id)).length})
+                </button>
+              ))}
+              </>
+            )}
+            <Button variant="ghost" size="sm" className="h-7 shrink-0 px-2 text-[11px]" onClick={() => setWatchGroupsManagerOpen(true)}>
+              <FolderKanban className="h-3.5 w-3.5" />
+              {stockT('stocksPage.watchGroups.manage')}
+            </Button>
+          </div>
+          {watchlistStocks.length > 0 && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/40 bg-accent/15 px-3 py-2">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-foreground">
+                  <Checkbox
+                    ref={watchSelectAllRef}
+                    checked={allFilteredWatchSelected}
+                    aria-label={stockT('stocksPage.batch.selectAllFiltered')}
+                    disabled={filteredWatchlist.length === 0 || batchDeletingWatchStocks}
+                    onChange={event => toggleAllFilteredWatch(event.target.checked)}
+                  />
+                  <span>{stockT('stocksPage.batch.selectAllFiltered')}</span>
+                </label>
+                <span className="text-[12px] text-muted-foreground">
+                  {stockT('stocksPage.batch.selectedCount', { count: selectedWatchCount })}
+                </span>
+              </div>
+              {selectedWatchCount > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="ghost" size="sm" className="h-8 px-2 text-[11px]" onClick={() => setSelectedWatchStockIds(new Set())}>
+                    {stockT('stocksPage.batch.clearSelection')}
+                  </Button>
+                  <Button variant="secondary" size="sm" className="h-8" onClick={openBatchPositionDialog}>
+                    <Wallet className="mr-1.5 h-3.5 w-3.5" />{stockT('stocksPage.batch.addPositions')}
+                  </Button>
+                  <Button variant="secondary" size="sm" className="h-8" onClick={openBatchGroupDialog}>
+                    <FolderKanban className="mr-1.5 h-3.5 w-3.5" />{stockT('stocksPage.batch.addToGroup')}
+                  </Button>
+                  <Button variant="destructive" size="sm" className="h-8" onClick={() => void handleBatchDeleteWatchStocks()} disabled={batchDeletingWatchStocks}>
+                    <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                    {batchDeletingWatchStocks ? stockT('stocksPage.messages.processing') : stockT('stocksPage.batch.deleteWatchStocks')}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+          {watchlistStocks.length === 0 ? (
             <div className="py-12 text-center">
               <div className="text-[13px] text-muted-foreground">{stockT('stocksPage.messages.noWatchlist')}</div>
               <div className="mt-2 text-[11px] text-muted-foreground/70">{stockT('stocksPage.messages.startAddWatchlist')}</div>
@@ -2334,7 +2735,7 @@ export default function StocksPage() {
             </div>
           ) : (
             <>
-            <div className="mb-3 hidden xl:grid grid-cols-[minmax(190px,0.9fr)_minmax(180px,0.95fr)_minmax(240px,1.4fr)_minmax(95px,0.6fr)_minmax(82px,0.5fr)_184px] items-center gap-x-4 border-b border-border/40 px-3 pb-2 text-[10px] font-semibold text-muted-foreground">
+            <div className="mb-3 hidden xl:grid grid-cols-[minmax(190px,0.9fr)_minmax(180px,0.45fr)_minmax(140px,0.5fr)_minmax(240px,1.4fr)_minmax(95px,0.6fr)_184px] items-center gap-x-4 border-b border-border/40 px-3 pb-2 text-[10px] font-semibold text-muted-foreground">
               <span>{stockT('stocksPage.messages.stock')}</span>
               <button
                 type="button"
@@ -2352,9 +2753,9 @@ export default function StocksPage() {
                   <ChevronDown aria-hidden="true" className="h-3 w-3 text-primary" />
                 )}
               </button>
+              <span className="text-right">{stockT('stocksPage.messages.watchColumnQuote')}</span>
               <span className="pl-3">{stockT('stocksPage.messages.watchColumnAnalysis')}</span>
               <span className="pl-3">{stockT('stocksPage.messages.agent')}</span>
-              <span className="text-right">{stockT('stocksPage.messages.watchColumnQuote')}</span>
               <span className="text-right">{stockT('stocksPage.messages.actions')}</span>
             </div>
             <div className="space-y-3">
@@ -2379,6 +2780,7 @@ export default function StocksPage() {
                 const sinceAddedPct = watchChangePct(stock)
                 const { suggestion, kline } = getSuggestionForStock(stock.symbol, stock.market)
                 const eligiblePositionAccounts = positionAccountsWithoutStock(stock.id)
+                const stockGroups = watchGroupsByStockId.get(stock.id) || []
                 return (
                   <div
                     key={stock.id}
@@ -2389,9 +2791,17 @@ export default function StocksPage() {
                       if (tour?.active && tour.step === 'stock') void tour.selectStock(stock.id)
                     }}
                   >
-                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 xl:grid-cols-[minmax(190px,0.9fr)_minmax(180px,0.95fr)_minmax(240px,1.4fr)_minmax(95px,0.6fr)_minmax(82px,0.5fr)_184px] xl:gap-x-4 xl:gap-y-0">
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 xl:grid-cols-[minmax(190px,0.9fr)_minmax(180px,0.45fr)_minmax(140px,0.5fr)_minmax(240px,1.4fr)_minmax(95px,0.6fr)_184px] xl:gap-x-4 xl:gap-y-0">
                       <div className="col-start-1 row-start-1 min-w-0 xl:col-start-1 xl:row-start-1">
                         <div className="flex min-w-0 items-center gap-1.5">
+                          <Checkbox
+                            checked={selectedWatchStockIds.has(stock.id)}
+                            aria-label={stockT('stocksPage.batch.selectStock', { name: `${stock.name} (${stock.symbol})` })}
+                            disabled={batchDeletingWatchStocks}
+                            onChange={event => toggleWatchStockSelected(stock.id, event.target.checked)}
+                            onClick={event => event.stopPropagation()}
+                            onKeyDown={event => event.stopPropagation()}
+                          />
                           <span className={`shrink-0 rounded px-1 py-0.5 text-[9px] ${marketBadge(stock.market).style}`}>
                             {marketBadge(stock.market).label}
                           </span>
@@ -2411,14 +2821,30 @@ export default function StocksPage() {
                             {stock.asset_type === 'etf' && <Badge variant="secondary" className="ml-1">{stockT('stocksPage.assetTypes.etf')}</Badge>}
                           </StockAnalysisLink>
                         </div>
+                        {stockGroups.length > 0 && (
+                          <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1">
+                            {stockGroups.slice(0, 2).map(group => (
+                              <button
+                                key={group.id}
+                                type="button"
+                                title={group.name}
+                                className="max-w-[140px] truncate rounded bg-primary/10 px-1.5 py-0.5 text-[9px] leading-none text-primary transition-colors hover:bg-primary/15"
+                                onClick={event => { event.stopPropagation(); setWatchGroupFilter(group.id) }}
+                              >
+                                {group.name}
+                              </button>
+                            ))}
+                            {stockGroups.length > 2 && <span className="text-[9px] text-muted-foreground">+{stockGroups.length - 2}</span>}
+                          </div>
+                        )}
                       </div>
 
-                      <div className="col-start-2 row-start-1 whitespace-nowrap text-right xl:col-start-5 xl:row-start-1">
-                        <div title={quoteHint(quote || {})} className={`flex items-baseline justify-end gap-1.5 font-mono ${changeColor}`}>
-                          <span className="text-[13px] font-bold leading-none">
+                      <div className="col-start-2 row-start-1 whitespace-nowrap text-right xl:col-start-3 xl:row-start-1">
+                        <div title={quoteHint(quote || {})} className="flex items-baseline justify-end gap-1.5 font-mono">
+                          <span className="text-[13px] font-bold leading-none text-foreground">
                             {quote?.current_price != null ? formatQuotePrice(quote.current_price, stock.asset_type, stock.market) : '--'}
                           </span>
-                          <span className="text-[10px] leading-none">
+                          <span className={`text-[10px] leading-none ${changeColor}`}>
                             {quote?.change_pct != null ? `${quote.change_pct >= 0 ? '+' : ''}${quote.change_pct.toFixed(2)}%` : '--'}
                           </span>
                         </div>
@@ -2471,7 +2897,7 @@ export default function StocksPage() {
                             </span>
                           )}
                         </div>
-                        <div className="flex min-w-0 items-center gap-2 xl:col-start-3 xl:row-start-1 xl:border-l xl:border-border/60 xl:pl-3">
+                        <div className="flex min-w-0 items-center gap-2 xl:col-start-4 xl:row-start-1 xl:border-l xl:border-border/60 xl:pl-3">
                           <span className="shrink-0 text-[9px] text-muted-foreground xl:hidden">{stockT('stocksPage.messages.watchColumnAnalysis')}</span>
                           {(suggestion || kline) ? (
                             <SuggestionBadge
@@ -2485,7 +2911,7 @@ export default function StocksPage() {
                             />
                           ) : <span className="text-muted-foreground/60">{stockT('stocksPage.messages.empty')}</span>}
                         </div>
-                        <div className="flex shrink-0 items-center gap-x-2 xl:col-start-4 xl:row-start-1 xl:border-l xl:border-border/60 xl:pl-3">
+                        <div className="flex shrink-0 items-center gap-x-2 xl:col-start-5 xl:row-start-1 xl:border-l xl:border-border/60 xl:pl-3">
                           <button
                             type="button"
                             className="flex items-center gap-x-2"
@@ -2697,6 +3123,34 @@ export default function StocksPage() {
         selectPositionStock={selectPositionStock}
         handlePositionSubmit={handlePositionSubmit}
         marketBadge={marketBadge}
+      />
+
+      <PositionScreenshotImportDialog
+        open={screenshotImportOpen}
+        onOpenChange={setScreenshotImportOpen}
+        accounts={accounts}
+        onApplied={() => { void loadPortfolio(); void load() }}
+        onToast={toast}
+      />
+
+      <BatchPositionDialog
+        open={batchPositionOpen}
+        onOpenChange={setBatchPositionOpen}
+        stocks={batchPositionStocks}
+        accounts={accounts}
+        onApplied={handleBatchPositionsApplied}
+        onToast={toast}
+        marketBadge={marketBadge}
+      />
+
+      <BatchWatchGroupDialog
+        open={batchGroupOpen}
+        onOpenChange={setBatchGroupOpen}
+        stocks={selectedWatchStocks}
+        groups={watchGroups}
+        onApplied={handleBatchGroupApplied}
+        onToast={toast}
+        onManageGroups={() => setWatchGroupsManagerOpen(true)}
       />
 
       {/* Agent Assignment Dialog */}
@@ -2913,7 +3367,7 @@ export default function StocksPage() {
         </DialogContent>
       </Dialog>
 
-      <WatchGroupsManager open={watchGroupsManagerOpen} onOpenChange={setWatchGroupsManagerOpen} stocks={stocks} />
+      <WatchGroupsManager open={watchGroupsManagerOpen} onOpenChange={open => { setWatchGroupsManagerOpen(open); if (!open) void loadWatchGroups() }} stocks={stocks} />
 
       <NewsDialog open={newsDialogOpen} onOpenChange={setNewsDialogOpen} symbol={newsDialogSymbol}
         onSymbolChange={setNewsDialogSymbol} loading={newsLoading} news={news} stocks={stocks} onLoad={loadNews} />

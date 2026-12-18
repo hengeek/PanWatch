@@ -194,6 +194,7 @@ export function SuggestionBadge({
                 isAI={isAI}
                 isExpired={!!suggestion.is_expired}
                 size="lg"
+                aiTagInline={hasPosition}
                 onClick={(e) => {
                   e.stopPropagation()
                   if (isTechnical) setKlineDialogOpen(true)
@@ -386,6 +387,7 @@ export function SuggestionBadge({
             isAI={isAI}
             isExpired={!!suggestion.is_expired}
             size={compact ? 'xs' : 'md'}
+            aiTagInline={hasPosition && !compact}
             className={compact && isAI ? 'ml-3' : undefined}
             onClick={(e) => {
               e.stopPropagation()

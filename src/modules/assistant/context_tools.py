@@ -64,7 +64,7 @@ def register_context_tools(registry, bind, tool_spec) -> None:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
             return ToolResult.failure(summary="limit 必须为 1–200 整数", error_code="limit_invalid")
         def load(db):
-            query = db.query(Stock)
+            query = db.query(Stock).filter(Stock.watched.is_(True))
             if market:
                 query = query.filter(Stock.market == market)
             total = query.count()

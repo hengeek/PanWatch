@@ -106,7 +106,7 @@ def sync_events(payload: EventSyncRequest, db: Session = Depends(get_db)):
     if not symbols:
         symbols = [
             row.symbol
-            for row in db.query(Stock).filter(Stock.market == "CN").all()
+            for row in db.query(Stock).filter(Stock.market == "CN", Stock.watched.is_(True)).all()
             if row.symbol
         ]
     result = EventSyncService(db).sync(

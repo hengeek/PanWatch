@@ -38,6 +38,10 @@ export default {
           DEFAULT: 'hsl(var(--card))',
           foreground: 'hsl(var(--card-foreground))',
         },
+        popover: {
+          DEFAULT: 'hsl(var(--popover))',
+          foreground: 'hsl(var(--popover-foreground))',
+        },
         market: {
           up: 'hsl(var(--market-up) / <alpha-value>)',
           down: 'hsl(var(--market-down) / <alpha-value>)',

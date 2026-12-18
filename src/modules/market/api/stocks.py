@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import (
@@ -18,6 +18,7 @@ from src.platform.persistence.models import (
     Position,
     PriceAlertRule,
     PriceAlertHit,
+    WatchGroupMember,
 )
 from src.platform.marketdata.stock_list import search_stocks, refresh_stock_list
 from src.platform.marketdata.instruments import AssetType, infer_asset_type
@@ -68,6 +69,8 @@ class StockResponse(BaseModel):
     watch_price: float | None = None
     watch_price_at: str | None = None
     created_at: str | None = None
+    # 是否在关注列表中；持仓中的标的为 False。
+    watched: bool = True
     agents: list[StockAgentInfo] = []
 
     class Config:
@@ -92,6 +95,10 @@ class StockReorderItem(BaseModel):
 
 class StockReorderRequest(BaseModel):
     items: list[StockReorderItem]
+
+
+class StockBatchDeleteRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
 
 
 def _agent_display_names(db: Session, stocks: list[Stock]) -> dict[str, str]:
@@ -124,6 +131,7 @@ def _stock_to_response(stock: Stock, agent_display_names: dict[str, str] | None 
         "watch_price": getattr(stock, "watch_price", None),
         "watch_price_at": _format_stock_timestamp(getattr(stock, "watch_price_at", None)),
         "created_at": _format_stock_timestamp(getattr(stock, "created_at", None)),
+        "watched": True if getattr(stock, "watched", True) is None else bool(getattr(stock, "watched", True)),
         "agents": [
             {
                 "agent_name": sa.agent_name,
@@ -293,22 +301,44 @@ def create_stock(stock: StockCreate, db: Session = Depends(get_db)):
     existing = db.query(Stock).filter(
         Stock.symbol == stock.symbol, Stock.market == stock.market
     ).first()
-    if existing:
+    if existing and getattr(existing, "watched", True) is not False:
         raise api_error(400, "stock_already_exists", f"股票 {stock.symbol} 已存在")
+
+    manual_watch_price = stock.watch_price
+    if manual_watch_price is not None and (not math.isfinite(manual_watch_price) or manual_watch_price <= 0):
+        raise api_error(400, "watch_price_invalid", "关注价必须为正数")
+
+    if existing is not None:
+        # 该标的已建档但当前只在持仓里。用户主动「加入关注」时恢复关注标记，
+        # 并按加入时刻刷新关注基准价。
+        if manual_watch_price is not None:
+            watch_price, watch_price_at = manual_watch_price, datetime.now(timezone.utc).replace(tzinfo=None)
+        else:
+            watch_price, watch_price_at = _capture_watch_price(stock.symbol, stock.market)
+        max_order = db.query(func.max(Stock.sort_order)).scalar() or 0
+        existing.watched = True
+        existing.watch_price = watch_price
+        existing.watch_price_at = watch_price_at
+        existing.created_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        existing.sort_order = int(max_order) + 1
+        if stock.name:
+            existing.name = stock.name
+        existing.asset_type = infer_asset_type(stock.name or existing.name, stock.asset_type)
+        db.commit()
+        db.refresh(existing)
+        return _stock_to_response(existing, _agent_display_names(db, [existing]))
 
     max_order = db.query(func.max(Stock.sort_order)).scalar() or 0
     values = stock.model_dump(exclude={"watch_price"})
     values["asset_type"] = infer_asset_type(stock.name, stock.asset_type)
     # 关注基准价:用户填写则直接采用(需为正数),否则采集当前行情价。
-    manual_watch_price = stock.watch_price
-    if manual_watch_price is not None and (not math.isfinite(manual_watch_price) or manual_watch_price <= 0):
-        raise api_error(400, "watch_price_invalid", "关注价必须为正数")
     if manual_watch_price is not None:
         watch_price, watch_price_at = manual_watch_price, datetime.now(timezone.utc).replace(tzinfo=None)
     else:
         watch_price, watch_price_at = _capture_watch_price(stock.symbol, stock.market)
     db_stock = Stock(
         **values,
+        watched=True,
         sort_order=int(max_order) + 1,
         watch_price=watch_price,
         watch_price_at=watch_price_at,
@@ -358,17 +388,9 @@ def update_stock(stock_id: int, stock: StockUpdate, db: Session = Depends(get_db
     return _stock_to_response(db_stock, _agent_display_names(db, [db_stock]))
 
 
-@router.delete("/{stock_id}")
-def delete_stock(stock_id: int, db: Session = Depends(get_db)):
-    db_stock = db.query(Stock).filter(Stock.id == stock_id).first()
-    if not db_stock:
-        raise api_error(404, "stock_not_found", "股票不存在")
-
-    # 删除股票前，要求先清理持仓，避免误删资产数据。
-    has_position = db.query(Position.id).filter(Position.stock_id == stock_id).first()
-    if has_position:
-        raise api_error(400, "stock_has_position", "该股票存在持仓，请先删除持仓后再删除股票")
-
+def _delete_stock_records(db: Session, stock: Stock) -> None:
+    """删除股票及其提醒、Agent 绑定和关注分组关系（调用方负责提交事务）。"""
+    stock_id = stock.id
     # SQLite 默认可能不启用 FK 级联，手动清理提醒数据避免孤儿记录。
     rule_ids = [
         row[0]
@@ -389,8 +411,61 @@ def delete_stock(stock_id: int, db: Session = Depends(get_db)):
     db.query(StockAgent).filter(StockAgent.stock_id == stock_id).delete(
         synchronize_session=False
     )
+    db.query(WatchGroupMember).filter(WatchGroupMember.stock_id == stock_id).delete(
+        synchronize_session=False
+    )
 
-    db.delete(db_stock)
+    db.delete(stock)
+
+
+def _ensure_stocks_deletable(db: Session, stock_ids: list[int]) -> list[Stock]:
+    stocks = db.query(Stock).filter(Stock.id.in_(stock_ids)).all()
+    if len(stocks) != len(stock_ids):
+        found = {stock.id for stock in stocks}
+        missing = [stock_id for stock_id in stock_ids if stock_id not in found]
+        raise api_error(404, "stock_not_found", f"股票不存在: {', '.join(map(str, missing))}")
+
+    held = {
+        row[0]
+        for row in db.query(Position.stock_id)
+        .filter(Position.stock_id.in_(stock_ids))
+        .distinct()
+        .all()
+    }
+    if held:
+        held_names = [stock.name for stock in stocks if stock.id in held]
+        raise api_error(
+            400,
+            "stock_has_position",
+            f"以下股票存在持仓，请先删除持仓：{', '.join(held_names)}",
+        )
+    return stocks
+
+
+@router.post("/batch-delete")
+def delete_stocks_batch(data: StockBatchDeleteRequest, db: Session = Depends(get_db)):
+    """批量删除关注股票；任意一只存在持仓时整批拒绝。"""
+    ids = list(dict.fromkeys(data.ids))
+    if len(ids) != len(data.ids):
+        raise api_error(400, "stock_duplicate_id", "股票 id 不能重复")
+
+    stocks = _ensure_stocks_deletable(db, ids)
+    for stock in stocks:
+        _delete_stock_records(db, stock)
+    db.commit()
+    request_scheduler_reload()
+    return {"deleted": len(stocks), "ids": ids}
+
+
+@router.delete("/{stock_id}")
+def delete_stock(stock_id: int, db: Session = Depends(get_db)):
+    db_stock = db.query(Stock).filter(Stock.id == stock_id).first()
+    if not db_stock:
+        raise api_error(404, "stock_not_found", "股票不存在")
+
+    # 删除股票前，要求先清理持仓，避免误删资产数据。
+    _ensure_stocks_deletable(db, [stock_id])
+    _delete_stock_records(db, db_stock)
     db.commit()
     request_scheduler_reload()
     return {"ok": True}

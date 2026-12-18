@@ -292,6 +292,7 @@ def export_template(
     if "watchlist" in selected:
         stocks_rows = (
             db.query(Stock)
+            .filter(Stock.watched.is_(True))
             .order_by(Stock.sort_order.asc(), Stock.market.asc(), Stock.symbol.asc())
             .all()
         )
@@ -817,6 +818,9 @@ def import_template(
                 stock.name = position_data.name
             if position_data.asset_type is not None:
                 stock.asset_type = position_data.asset_type
+
+            # 该标的进入持仓后自动退出关注列表（watchlist 模块导入的关注标记不覆盖持仓）。
+            stock.watched = False
 
             position_key = (position_data.market, position_data.symbol)
             position = existing_positions.get(position_key)

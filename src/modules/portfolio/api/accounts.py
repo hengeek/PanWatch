@@ -1,18 +1,20 @@
 """账户和持仓管理 API"""
 import asyncio
 import logging
+import math
 import time
 import httpx
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, Depends
 from sqlalchemy import func
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from datetime import datetime, timedelta, timezone
 
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import Account, PriceAlertRule, Position, Stock
+from src.modules.market.watchlist_service import enter_holding, restore_watchlist_if_unheld
 from src.platform.marketdata.marketdata_client import md_quote_rows
 from src.platform.marketdata.collectors.market_http import TTLCache
 from src.platform.marketdata.models import MarketCode
@@ -163,6 +165,23 @@ class PositionReorderRequest(BaseModel):
     items: list[PositionReorderItem]
 
 
+class PositionBatchDeleteRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+
+
+class PositionBatchItem(BaseModel):
+    stock_id: int
+    cost_price: float
+    quantity: int
+    invested_amount: float | None = None
+    trading_style: str | None = None
+
+
+class PositionBatchCreateRequest(BaseModel):
+    account_id: int
+    items: list[PositionBatchItem] = Field(min_length=1, max_length=200)
+
+
 # ========== Account Endpoints ==========
 
 @router.get("/accounts", response_model=list[AccountResponse])
@@ -223,8 +242,18 @@ def delete_account(account_id: int, db: Session = Depends(get_db)):
     # and detaches deleted instances, so accessing ``account.name`` after the
     # commit may trigger a lazy load and raise DetachedInstanceError.
     account_name = account.name
+    affected_stock_ids = [
+        row[0]
+        for row in db.query(Position.stock_id)
+        .filter(Position.account_id == account_id)
+        .distinct()
+        .all()
+    ]
     db.delete(account)
     db.commit()
+    # 账户删除会级联删除其持仓；这些标的不再被任何账户持有时回到关注列表。
+    for affected_stock_id in affected_stock_ids:
+        restore_watchlist_if_unheld(db, affected_stock_id)
     logger.info("删除账户: %s", account_name)
     return {"success": True}
 
@@ -297,6 +326,8 @@ def create_position(data: PositionCreate, db: Session = Depends(get_db)):
         trading_style=data.trading_style,
     )
     db.add(position)
+    # 标的进入持仓后自动退出关注列表。
+    enter_holding(db, stock)
     db.commit()
     db.refresh(position)
 
@@ -314,6 +345,74 @@ def create_position(data: PositionCreate, db: Session = Depends(get_db)):
         "stock_symbol": stock.symbol,
         "stock_name": stock.name,
     }
+
+
+@router.post("/positions/batch")
+def create_positions_batch(data: PositionBatchCreateRequest, db: Session = Depends(get_db)):
+    """在一个账户内批量创建持仓，整批成功或整批失败。"""
+    account = db.query(Account).filter(Account.id == data.account_id).first()
+    if not account:
+        raise api_error(400, "account_not_found", "账户不存在")
+
+    stock_ids = [item.stock_id for item in data.items]
+    if len(stock_ids) != len(set(stock_ids)):
+        raise api_error(400, "position_duplicate_stock", "同一批次不能重复添加同一只股票")
+
+    stocks = db.query(Stock).filter(Stock.id.in_(stock_ids)).all()
+    stock_map = {stock.id: stock for stock in stocks}
+    missing = [stock_id for stock_id in stock_ids if stock_id not in stock_map]
+    if missing:
+        raise api_error(400, "stock_not_found", "股票不存在")
+
+    existing = (
+        db.query(Position)
+        .filter(Position.account_id == data.account_id, Position.stock_id.in_(stock_ids))
+        .all()
+    )
+    if existing:
+        existing_names = [
+            stock_map[position.stock_id].name
+            for position in existing
+            if position.stock_id in stock_map
+        ]
+        raise api_error(
+            400,
+            "position_already_exists",
+            f"账户 {account.name} 已有 {', '.join(existing_names)} 的持仓，请编辑现有持仓",
+        )
+
+    for item in data.items:
+        if not math.isfinite(item.cost_price) or item.cost_price <= 0:
+            raise api_error(400, "position_cost_invalid", "成本价必须为正数")
+        if item.quantity <= 0:
+            raise api_error(400, "position_quantity_invalid", "持仓数量必须为正整数")
+
+    max_order = db.query(func.max(Position.sort_order)).filter(
+        Position.account_id == data.account_id
+    ).scalar() or 0
+    positions: list[Position] = []
+    for index, item in enumerate(data.items):
+        position = Position(
+            account_id=data.account_id,
+            stock_id=item.stock_id,
+            cost_price=item.cost_price,
+            quantity=item.quantity,
+            invested_amount=item.invested_amount,
+            sort_order=int(max_order) + index + 1,
+            trading_style=item.trading_style,
+        )
+        db.add(position)
+        positions.append(position)
+
+    # 标的进入持仓后自动退出关注列表。
+    for stock in stocks:
+        enter_holding(db, stock)
+    db.commit()
+    for position in positions:
+        db.refresh(position)
+
+    logger.info("批量创建持仓: %s - %s 条", account.name, len(positions))
+    return {"created": len(positions), "ids": [position.id for position in positions]}
 
 
 @router.put("/positions/{position_id}", response_model=PositionResponse)
@@ -354,7 +453,7 @@ def update_position(position_id: int, data: PositionUpdate, db: Session = Depend
 
 @router.delete("/positions/{position_id}")
 def delete_position(position_id: int, db: Session = Depends(get_db)):
-    """删除持仓"""
+    """删除持仓；删除最后一条持仓后该标的自动回到关注列表。"""
     position = db.query(Position).filter(Position.id == position_id).first()
     if not position:
         raise api_error(404, "position_not_found", "持仓不存在")
@@ -364,10 +463,42 @@ def delete_position(position_id: int, db: Session = Depends(get_db)):
     # relationships at that point can raise DetachedInstanceError.
     account_name = position.account.name if position.account else "未知账户"
     stock_name = position.stock.name if position.stock else "未知股票"
+    stock_id = position.stock_id
     db.delete(position)
     db.commit()
-    logger.info("删除持仓: %s - %s", account_name, stock_name)
+    # 该标的已无持仓时自动回到关注列表。
+    restored = restore_watchlist_if_unheld(db, stock_id)
+    logger.info("删除持仓: %s - %s%s", account_name, stock_name, "（已回到关注）" if restored else "")
     return {"success": True}
+
+
+@router.post("/positions/batch-delete")
+def delete_positions_batch(data: PositionBatchDeleteRequest, db: Session = Depends(get_db)):
+    """批量删除持仓；某只股票的最后一条持仓被删除后自动回到关注列表。"""
+    ids = list(dict.fromkeys(data.ids))
+    if len(ids) != len(data.ids):
+        raise api_error(400, "position_duplicate_id", "持仓 id 不能重复")
+
+    positions = db.query(Position).filter(Position.id.in_(ids)).all()
+    if len(positions) != len(ids):
+        found = {position.id for position in positions}
+        missing = [position_id for position_id in ids if position_id not in found]
+        raise api_error(404, "position_not_found", f"持仓不存在: {', '.join(map(str, missing))}")
+
+    stock_ids = sorted({position.stock_id for position in positions})
+    for position in positions:
+        db.delete(position)
+    db.commit()
+
+    restored_stock_ids = [
+        stock_id for stock_id in stock_ids if restore_watchlist_if_unheld(db, stock_id)
+    ]
+    logger.info(
+        "批量删除持仓: %s 条%s",
+        len(positions),
+        f"，恢复关注 {len(restored_stock_ids)} 只" if restored_stock_ids else "",
+    )
+    return {"deleted": len(positions), "restored_stock_ids": restored_stock_ids}
 
 
 @router.put("/positions/reorder/batch")

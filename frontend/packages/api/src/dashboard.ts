@@ -88,6 +88,7 @@ export interface DashboardWatchStock {
   symbol: string
   name: string
   market: string
+  watched?: boolean
 }
 
 export interface DashboardQuoteRequestItem {

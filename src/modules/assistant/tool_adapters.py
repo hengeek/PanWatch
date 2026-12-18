@@ -86,7 +86,7 @@ ASSISTANT_TOOLS = [
 
 def build_watchlist_context(db: Session) -> str:
     """Return the user's watchlist in a text form suitable for a tool result."""
-    stocks = db.query(Stock).order_by(Stock.sort_order.asc()).all()
+    stocks = db.query(Stock).filter(Stock.watched.is_(True)).order_by(Stock.sort_order.asc()).all()
     if not stocks:
         return "用户暂无自选股。"
     lines = [f"- {stock.name}({stock.market}:{stock.symbol})" for stock in stocks]

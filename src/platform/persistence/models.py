@@ -96,6 +96,9 @@ class Stock(Base):
     sort_order = Column(Integer, default=0)
     watch_price = Column(Float, nullable=True)
     watch_price_at = Column(DateTime, nullable=True)
+    # 是否在关注列表中。一只标的可能只作为持仓存在（watched=False）：
+    # 持仓与关注共用 stocks 记录，但持仓中的标的不再显示在关注列表里。
+    watched = Column(Boolean, nullable=False, default=True, server_default="1")
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 

@@ -120,7 +120,7 @@ export default function OpportunityStockAnalysisPage() {
       .catch(() => { if (alive) setQuote(null) })
     stocksApi.list()
       .then((rows) => {
-        if (alive) setWatchlisted((rows || []).some((row) => row.market.toUpperCase() === market && row.symbol.toUpperCase() === symbol))
+        if (alive) setWatchlisted((rows || []).some((row) => row.watched !== false && row.market.toUpperCase() === market && row.symbol.toUpperCase() === symbol))
       })
       .catch(() => { if (alive) setWatchlisted(false) })
     return () => { alive = false }

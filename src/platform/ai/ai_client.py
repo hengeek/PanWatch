@@ -112,6 +112,7 @@ class AIClient:
         temperature: float | None = 0.4,
         max_tokens: int | None = None,
         response_format: dict | None = None,
+        log_errors: bool = True,
     ) -> str:
         """
         多轮对话：传入完整 messages 列表。
@@ -145,7 +146,8 @@ class AIClient:
                     )
             return response.choices[0].message.content or ""
         except Exception as e:
-            logger.error(f"AI 多轮对话调用失败: {e}")
+            if log_errors:
+                logger.error(f"AI 多轮对话调用失败: {e}")
             raise
 
     async def chat_with_tools(

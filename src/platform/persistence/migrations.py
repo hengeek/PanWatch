@@ -2757,6 +2757,28 @@ WHERE sort_order = 0
     )
 
 
+def _m163_stock_watched(conn: Connection) -> None:
+    """Track watchlist membership apart from holding a position.
+
+    Positions keep referencing ``stocks`` rows, so a held stock stays in the
+    table but leaves the watchlist. Existing rows default to watched; stocks
+    that already have a position are moved out of the watchlist so the rule
+    applies to data created before this change.
+    """
+    _add_column_if_missing(
+        conn,
+        "stocks",
+        "watched",
+        "ALTER TABLE stocks ADD COLUMN watched INTEGER NOT NULL DEFAULT 1",
+    )
+    if _has_table(conn, "positions"):
+        conn.execute(
+            text(
+                "UPDATE stocks SET watched = 0 WHERE id IN (SELECT DISTINCT stock_id FROM positions)"
+            )
+        )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(101, "agent_config_kind_and_visibility", _m101_agent_config_kind),
     Migration(102, "backfill_agent_kind_data", _m102_backfill_agent_kind),
@@ -2820,6 +2842,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(160, "left_side_daily_equity_snapshots", _m160_left_side_equity_snapshots),
     Migration(161, "left_side_score_data", _m161_left_side_score_data),
     Migration(162, "account_sort_order", _m162_account_sort_order),
+    Migration(163, "stock_watched_flag", _m163_stock_watched),
 )
 
 

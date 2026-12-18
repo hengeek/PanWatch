@@ -280,10 +280,10 @@ export default function OpportunitiesPage({ active = true }: { active?: boolean 
 
   const loadWatchlist = useCallback(async () => {
     try {
-      const rows = await stocksApi.list()
-      const set = new Set<string>((rows || []).map((s) => `${s.market}:${s.symbol}`))
+      const rows = (await stocksApi.list() || []).filter((s) => s.watched !== false)
+      const set = new Set<string>(rows.map((s) => `${s.market}:${s.symbol}`))
       setWatchlist(set)
-      setWatchlistStocks(new Map<string, StockItem>((rows || []).map((stock) => [`${stock.market}:${stock.symbol}`, stock])))
+      setWatchlistStocks(new Map<string, StockItem>(rows.map((stock) => [`${stock.market}:${stock.symbol}`, stock])))
     } catch {
       setWatchlist(new Set())
       setWatchlistStocks(new Map())

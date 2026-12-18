@@ -10,6 +10,7 @@ interface AiSuggestionBadgeProps extends SuggestionStateInput {
   isAI?: boolean
   isExpired?: boolean
   size?: BadgeChipSize
+  aiTagInline?: boolean
   className?: string
   title?: string
   onClick?: MouseEventHandler<HTMLButtonElement>
@@ -21,6 +22,7 @@ export function AiSuggestionBadge({
   isAI = false,
   isExpired = false,
   size = 'md',
+  aiTagInline = false,
   className,
   title,
   onClick,
@@ -37,6 +39,7 @@ export function AiSuggestionBadge({
     <BadgeChip
       label={label}
       aiTag={isAI}
+      aiTagInline={aiTagInline}
       size={size}
       title={title}
       onClick={onClick}

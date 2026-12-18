@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, FolderKanban, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { watchGroupsApi, type WatchGroup } from '@panwatch/api/watch-groups'
@@ -27,6 +27,7 @@ export default function WatchGroupsManager({ open, onOpenChange, stocks }: {
   const [editing, setEditing] = useState(false)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
+  const nameInputRef = useRef<HTMLInputElement>(null)
   const selected = groups.find(group => group.id === selectedId) ?? groups[0]
   const memberIds = useMemo(() => new Set(selected?.members.map(member => member.stock_id) ?? []), [selected])
   const availableStocks = useMemo(() => stocks.filter(stock => !memberIds.has(stock.id)), [stocks, memberIds])
@@ -45,7 +46,11 @@ export default function WatchGroupsManager({ open, onOpenChange, stocks }: {
   useEffect(() => { if (open) void reload() }, [open])
 
   const create = async () => {
-    if (!name.trim()) return
+    if (!name.trim()) {
+      toast(tr('nameRequired'), 'error')
+      nameInputRef.current?.focus()
+      return
+    }
     setSaving(true)
     try {
       const created = await watchGroupsApi.create(name.trim())
@@ -115,8 +120,8 @@ export default function WatchGroupsManager({ open, onOpenChange, stocks }: {
       <div className="grid gap-5 md:grid-cols-[220px_minmax(0,1fr)] min-h-0">
         <section className="min-h-0">
           <div className="flex gap-2 mb-3">
-            <Input aria-label={tr('newGroup')} maxLength={40} value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void create() }} placeholder={tr('newGroup')} />
-            <Button aria-label={tr('create')} size="icon" onClick={() => void create()} disabled={saving || !name.trim()}><Plus className="w-4 h-4"/></Button>
+            <Input ref={nameInputRef} aria-label={tr('newGroup')} maxLength={40} value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void create() }} placeholder={tr('newGroup')} />
+            <Button aria-label={tr('create')} size="icon" onClick={() => void create()} disabled={saving}><Plus className="w-4 h-4"/></Button>
           </div>
           <div className="space-y-1 max-h-[45vh] overflow-y-auto scrollbar pr-1">
             {groups.map((group, index) => <div key={group.id} className={`w-full flex items-center gap-1 rounded-md px-1.5 py-1 border ${selected?.id === group.id ? 'border-primary/40 bg-primary/5 text-foreground' : 'border-transparent text-muted-foreground'}`}>

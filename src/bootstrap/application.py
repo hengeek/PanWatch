@@ -40,7 +40,7 @@ from src.modules.market.api import (
     watch_groups,
 )
 from src.modules.paper_trading.api import paper_trading
-from src.modules.portfolio.api import accounts, dashboard, history
+from src.modules.portfolio.api import accounts, dashboard, history, imports as portfolio_imports
 from src.modules.research.api import (
     context,
     evaluations,
@@ -93,6 +93,12 @@ app.include_router(
 )
 app.include_router(
     accounts.router, prefix="/api", tags=["accounts"], dependencies=protected
+)
+app.include_router(
+    portfolio_imports.router,
+    prefix="/api",
+    tags=["portfolio-import"],
+    dependencies=protected,
 )
 app.include_router(
     agents.router, prefix="/api/agents", tags=["agents"], dependencies=protected

@@ -15,6 +15,7 @@ interface BadgeChipProps {
   className?: string
   size?: BadgeChipSize
   aiTag?: boolean
+  aiTagInline?: boolean
   title?: string
   onClick?: MouseEventHandler<HTMLButtonElement>
 }
@@ -24,6 +25,7 @@ export function BadgeChip({
   className,
   size = 'md',
   aiTag = false,
+  aiTagInline = false,
   title,
   onClick,
 }: BadgeChipProps) {
@@ -34,7 +36,10 @@ export function BadgeChip({
   )
 
   const aiTagNode = aiTag ? (
-    <span className="pointer-events-none absolute top-0 left-0 -translate-x-1/2 -translate-y-1/2 text-[10px] leading-none px-1.5 py-[2px] rounded-sm bg-primary text-white uppercase shadow-sm ring-1 ring-black/20">
+    <span className={cn(
+      'pointer-events-none text-[10px] leading-none px-1.5 py-[2px] rounded-sm bg-primary text-white uppercase shadow-sm ring-1 ring-black/20',
+      aiTagInline ? 'ml-1.5 inline-flex shrink-0 items-center' : 'absolute top-0 left-0 -translate-x-1/2 -translate-y-1/2',
+    )}>
       AI
     </span>
   ) : null

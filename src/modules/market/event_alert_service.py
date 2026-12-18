@@ -298,7 +298,7 @@ def _rule_symbols(db: Session, rule: EventAlertRule) -> set[str]:
         return set(rule.symbols or [])
     return {
         row.symbol
-        for row in db.query(Stock).filter(Stock.market == "CN").all()
+        for row in db.query(Stock).filter(Stock.market == "CN", Stock.watched.is_(True)).all()
         if row.symbol
     }
 

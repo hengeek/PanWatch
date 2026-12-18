@@ -752,7 +752,7 @@ export default function StockInsightModal(props: {
         const key = `${market}:${symbol}`
         const stocks = await stocksApi.list()
         if (cancelled) return
-        const found = (stocks || []).find(s => s.symbol === symbol && s.market === market) || null
+        const found = (stocks || []).find(s => s.symbol === symbol && s.market === market && s.watched !== false) || null
         if (found) {
           stockCacheRef.current[key] = found
         } else {
@@ -1198,7 +1198,7 @@ export default function StockInsightModal(props: {
 
   const toggleWatch = useCallback(async () => {
     if (!symbol) return
-    if (watchingStock && hasHolding) {
+    if (hasHolding) {
       toast(tr('messages.holdingCannotUnfollow'), 'error')
       return
     }
@@ -1388,10 +1388,10 @@ export default function StockInsightModal(props: {
                   size="sm"
                   className="h-8 px-2.5"
                   onClick={toggleWatch}
-                  disabled={watchToggleLoading || (hasHolding && !!watchingStock)}
-                  title={hasHolding && watchingStock ? tr('actions.holdingCannotUnfollow') : undefined}
+                  disabled={watchToggleLoading || hasHolding}
+                  title={hasHolding ? tr('actions.holdingCannotUnfollow') : undefined}
                 >
-                  {watchToggleLoading ? tr('actions.processing') : (watchingStock ? (hasHolding ? tr('actions.held') : tr('actions.unfollow')) : tr('actions.follow'))}
+                  {watchToggleLoading ? tr('actions.processing') : (hasHolding ? tr('actions.held') : watchingStock ? tr('actions.unfollow') : tr('actions.follow'))}
                 </Button>
                 <StockPriceAlertPanel mode="inline" symbol={symbol} market={market} stockName={resolvedName} />
                 <Button variant="secondary" size="sm" className="h-8 px-2.5" onClick={handleSetAlert} disabled={alerting}>
@@ -1430,9 +1430,9 @@ export default function StockInsightModal(props: {
                 size="sm"
                 className="h-8 px-2.5 shrink-0"
                 onClick={toggleWatch}
-                disabled={watchToggleLoading || (hasHolding && !!watchingStock)}
+                disabled={watchToggleLoading || hasHolding}
               >
-                {watchToggleLoading ? tr('actions.processing') : (watchingStock ? (hasHolding ? tr('actions.held') : tr('actions.unfollow')) : tr('actions.follow'))}
+                {watchToggleLoading ? tr('actions.processing') : (hasHolding ? tr('actions.held') : watchingStock ? tr('actions.unfollow') : tr('actions.follow'))}
               </Button>
               <StockPriceAlertPanel mode="inline" symbol={symbol} market={market} stockName={resolvedName} />
               <Button variant="secondary" size="sm" className="h-8 px-2.5 shrink-0" onClick={handleSetAlert} disabled={alerting}>

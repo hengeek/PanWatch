@@ -19,6 +19,8 @@ export interface StockItem {
   watch_price?: number | null
   watch_price_at?: string | null
   created_at?: string | null
+  /** 是否在关注列表中；持仓中的标的为 false。 */
+  watched?: boolean
   agents?: StockAgentInfo[]
 }
 

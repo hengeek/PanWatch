@@ -56,6 +56,7 @@ def test_delete_position_does_not_read_detached_relationships_after_delete():
 
     class FakePosition:
         id = 7
+        stock_id = 101
 
         def __init__(self):
             self.detached = False

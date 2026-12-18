@@ -55,7 +55,7 @@ class EventAlertScheduler:
             if watchlist_scope:
                 symbols.update(
                     row.symbol
-                    for row in db.query(Stock).filter(Stock.market == "CN").all()
+                    for row in db.query(Stock).filter(Stock.market == "CN", Stock.watched.is_(True)).all()
                     if row.symbol
                 )
 

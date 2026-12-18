@@ -46,6 +46,11 @@ class GroupMembersBatch(BaseModel):
     groups: list[GroupMembersBatchItem] = Field(max_length=50)
 
 
+class GroupMembersAdd(BaseModel):
+    stock_ids: list[int] = Field(min_length=1, max_length=500)
+    version: int = Field(ge=1)
+
+
 def _group_payload(group: WatchGroup) -> dict:
     return {
         "id": group.id,
@@ -61,6 +66,8 @@ def _group_payload(group: WatchGroup) -> dict:
                 "market": member.stock.market,
             }
             for member in group.members
+            # 持仓中的标的不在关注列表里，也不应出现在关注分组中。
+            if member.stock is not None and getattr(member.stock, "watched", True) is not False
         ],
     }
 
@@ -203,6 +210,33 @@ def update_watch_group_members(group_id: int, data: GroupMembersUpdate, db: Sess
     )
     db.commit()
     return _group_payload(_require_group(db, group_id))
+
+
+@router.post("/{group_id}/members/add")
+def add_watch_group_members(group_id: int, data: GroupMembersAdd, db: Session = Depends(get_db)):
+    """把股票追加到分组末尾；已在组内的股票忽略，不替换其他成员。"""
+    _validate_members(db, data.stock_ids)
+    _claim_version(db, group_id, data.version)
+
+    existing_ids = {
+        row[0]
+        for row in db.query(WatchGroupMember.stock_id)
+        .filter(WatchGroupMember.group_id == group_id)
+        .all()
+    }
+    new_ids = [stock_id for stock_id in data.stock_ids if stock_id not in existing_ids]
+    max_order = (
+        db.query(func.max(WatchGroupMember.sort_order))
+        .filter(WatchGroupMember.group_id == group_id)
+        .scalar()
+    )
+    next_order = int(max_order if max_order is not None else -1) + 1
+    db.add_all(
+        WatchGroupMember(group_id=group_id, stock_id=stock_id, sort_order=next_order + index)
+        for index, stock_id in enumerate(new_ids)
+    )
+    db.commit()
+    return {"added": len(new_ids), "group": _group_payload(_require_group(db, group_id))}
 
 
 @router.put("/members")
