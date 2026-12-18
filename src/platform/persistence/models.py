@@ -830,6 +830,8 @@ class LeftSideRankingItem(Base):
     consensus_source = Column(String, default="")
     consensus_observed_at = Column(String, default="")
     data_source = Column(String, default="")
+    # Automatically collected score inputs frozen to this ranking snapshot.
+    score_data = Column(JSON, default={})
     sample_start = Column(String, default="")
     sample_end = Column(String, default="")
     created_at = Column(DateTime, server_default=func.now())
@@ -984,8 +986,31 @@ class LeftSideExperimentAccount(Base):
     starting_cash = Column(Float, nullable=False)
     cash = Column(Float, nullable=False)
     status = Column(String, nullable=False, default="paused")
+    last_simulated_date = Column(String, nullable=True)
     config = Column(JSON, default={})
     version = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class LeftSideExperimentEquitySnapshot(Base):
+    """End-of-day equity history used only by a left-side experiment account."""
+
+    __tablename__ = "left_side_experiment_equity_snapshots"
+    __table_args__ = (
+        UniqueConstraint("account_id", "trading_date", name="uq_left_side_experiment_equity_date"),
+        Index("ix_left_side_experiment_equity_account_date", "account_id", "trading_date"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    account_id = Column(String, ForeignKey("left_side_experiment_accounts.id", ondelete="CASCADE"), nullable=False)
+    trading_date = Column(String, nullable=False)
+    cash = Column(Float, nullable=False)
+    market_value = Column(Float, nullable=False, default=0)
+    total_equity = Column(Float, nullable=True)
+    valuation_complete = Column(Boolean, nullable=False, default=True)
+    missing_symbols = Column(JSON, nullable=False, default=list)
+    marks = Column(JSON, nullable=False, default=dict)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 

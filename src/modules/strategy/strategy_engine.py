@@ -1361,6 +1361,14 @@ def refresh_strategy_signals(
                     db.add(row)
                     existing[key] = row
 
+                # Candidate rows are rebuilt as daily snapshots and their
+                # database IDs are not a stable stock identity. Refresh the
+                # signal identity too, or a reused candidate ID can leave a
+                # signal displaying the previous stock with this stock's plan.
+                row.stock_symbol = c.stock_symbol
+                row.stock_market = market
+                row.stock_name = c.stock_name or c.stock_symbol
+                row.source_candidate_id = c.id
                 row.strategy_name = strategy_name
                 row.strategy_version = strategy_version
                 row.risk_level = risk_level
@@ -1460,6 +1468,7 @@ def refresh_strategy_signals(
 def list_strategy_signals(
     *,
     market: str = "",
+    markets: list[str] | None = None,
     status: str = "all",
     min_score: float = 0,
     limit: int = 50,
@@ -1492,8 +1501,11 @@ def list_strategy_signals(
         symbol = (stock_symbol or "").strip().upper()
         if symbol:
             q = q.filter(StrategySignalRun.stock_symbol == symbol)
+        selected_markets = [str(value).strip().upper() for value in (markets or []) if str(value).strip()]
         mkt = (market or "").strip().upper()
-        if mkt:
+        if markets is not None:
+            q = q.filter(StrategySignalRun.stock_market.in_(selected_markets))
+        elif mkt:
             q = q.filter(StrategySignalRun.stock_market == mkt)
         st = (status or "").strip().lower()
         if st and st != "all":

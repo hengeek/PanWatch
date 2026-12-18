@@ -745,7 +745,12 @@ class DataCollectorManager:
         try:
             # 包内 news publish_time 是 aware(UTC),now 也须 aware,否则 since 过滤崩
             from datetime import timezone
-            news = await asyncio.to_thread(md.news, test_symbols, names=names, now=datetime.now(timezone.utc))
+            # since_hours=336(14天): 探测目的是源连通性而非时效性;公告源(szse/eastmoney)
+            # 两天没发公告很常见,默认 2h/72h 窗口会让正常源被误判"无数据"
+            news = await asyncio.to_thread(
+                md.news, test_symbols, names=names,
+                since_hours=336, now=datetime.now(timezone.utc),
+            )
         except Exception as e:
             return CollectorResult(success=False, error=str(e))
 
@@ -1283,7 +1288,10 @@ class DataCollectorManager:
             )
         )
 
-        test_date = cfg.get("test_date") or datetime.now().strftime("%Y-%m-%d")
+        # 龙虎榜盘后发布:未配 test_date 时探测用最近已收盘交易日,避免盘中探测当日空榜误判
+        test_date = str(cfg.get("test_date") or "").strip() or (
+            _latest_completed_cn_trading_day() or datetime.now().strftime("%Y-%m-%d")
+        )
 
         try:
             items = await asyncio.to_thread(md.dragon_tiger, date=test_date)
@@ -1331,7 +1339,12 @@ class DataCollectorManager:
         )
 
         try:
-            items = await asyncio.to_thread(md.margin, syms)
+            # 官方两融按交易日精确查询且盘后才发布当日数据:探测统一回退取最近已收盘交易日,
+            # 东财源(取最新一条)忽略该参数。config.date 用户可覆盖探测日期。
+            from datetime import timedelta
+
+            probe_date = (cfg.get("date") or (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d"))
+            items = await asyncio.to_thread(md.margin, syms, date=probe_date)
         except Exception as e:
             return CollectorResult(success=False, error=str(e))
 

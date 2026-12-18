@@ -561,6 +561,8 @@ async def trigger_stock_agent(
                     force_refresh=force_refresh,
                 ))
                 logger.info(f"Agent {agent_name} 后台执行完成 - {trigger_stock.symbol}")
+            except asyncio.CancelledError:
+                logger.warning(f"Agent {agent_name} 后台执行被取消 - {trigger_stock.symbol}")
             except Exception:
                 logger.exception(f"Agent {agent_name} 后台执行失败 - {trigger_stock.symbol}")
 

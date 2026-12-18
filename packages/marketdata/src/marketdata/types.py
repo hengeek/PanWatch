@@ -62,6 +62,7 @@ class Bar:
     high: float
     low: float
     volume: float = 0.0
+    source: str = ""
 
 
 @dataclass
@@ -77,6 +78,8 @@ class CapitalFlow:
     mid_net_inflow: float | None = None        # 中单净流入
     small_net_inflow: float | None = None      # 小单净流入
     main_net_5d: float | None = None           # 5日主力净流入
+    date: str = ""                            # 最新资金流交易日
+    source: str = ""                          # 返回该记录的数据源
 
 
 @dataclass(frozen=True)

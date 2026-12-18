@@ -233,6 +233,8 @@ def _peer_metrics(
     debt_rows: list[dict[str, Any]],
     results_rows: list[dict[str, Any]],
     sw_industries: dict[str, str] | None = None,
+    fallback_debt_ratio: float | None = None,
+    fallback_industry: str | None = None,
 ) -> tuple[float | None, int | None, float | None, float | None, str | None]:
     code = _code(symbol)
     industries: dict[str, str] = {}
@@ -263,11 +265,13 @@ def _peer_metrics(
 
     candidate_row = debt_by_code.get(code)
     candidate_ratio = _number((candidate_row or {}).get("资产负债率") or (candidate_row or {}).get("DEBT_ASSET_RATIO"))
-    industry = industries.get(code)
-    if not industry or not candidate_row or candidate_ratio is None:
+    if candidate_ratio is None:
+        candidate_ratio = fallback_debt_ratio
+    industry = industries.get(code) or str(fallback_industry or "").strip() or None
+    if not industry or candidate_ratio is None:
         return candidate_ratio, None, None, _number((candidate_row or {}).get("资产-货币资金")), industry
     if _is_financial_industry(industry):
-        return candidate_ratio, 0, None, _number(candidate_row.get("资产-货币资金")), industry
+        return candidate_ratio, 0, None, _number((candidate_row or {}).get("资产-货币资金")), industry
 
     peer_values: list[float] = []
     for peer_code, row in debt_by_code.items():
@@ -279,11 +283,11 @@ def _peer_metrics(
         if ratio is not None and 0 <= ratio <= 100:
             peer_values.append(ratio)
     if not peer_values:
-        return candidate_ratio, 0, None, _number(candidate_row.get("资产-货币资金")), industry
+        return candidate_ratio, 0, None, _number((candidate_row or {}).get("资产-货币资金")), industry
     less = sum(value < candidate_ratio for value in peer_values)
     equal = sum(value == candidate_ratio for value in peer_values)
     percentile = round((less + equal * 0.5) / len(peer_values) * 100, 4)
-    return candidate_ratio, len(peer_values), percentile, _number(candidate_row.get("资产-货币资金")), industry
+    return candidate_ratio, len(peer_values), percentile, _number((candidate_row or {}).get("资产-货币资金")), industry
 
 
 # Non-overlapping balance-sheet items. Blank disclosure is unknown, never zero.
@@ -425,6 +429,111 @@ def _period_for(year: int, quarter: int) -> date:
     return date(year, (quarter - 1) * 3 + 3, (31 if quarter in (1, 4) else 30))
 
 
+def _sector_financial_type(industry: str) -> str:
+    value = str(industry or "").casefold()
+    if "银行" in value or "bank" in value:
+        return "bank"
+    if any(token in value for token in ("证券", "券商", "broker")):
+        return "broker"
+    return ""
+
+
+def _indicator_number(value: Any) -> float | None:
+    if isinstance(value, str):
+        value = value.strip().replace(",", "").replace("%", "")
+    return _number(value)
+
+
+def _sector_financial_prefill(
+    akshare: Any,
+    symbol: str,
+    sector: str,
+    report_period: date,
+    announcement_at: date | None,
+    as_of: date,
+) -> dict[str, Any]:
+    """Read sector ratios from the same point-in-time Eastmoney F10 report row."""
+    if sector == "bank":
+        aliases = {
+            "roe_pct": ("ROEJQ", "ROE"),
+            "npl_ratio_pct": ("BLDKBBL", "NPL_RATIO", "NON_PERFORMING_LOAN_RATIO"),
+            "provision_coverage_pct": ("LOAN_PROVISION_RATIO", "PROVISION_COVERAGE_RATIO"),
+            "capital_adequacy_ratio_pct": ("NEWCAPITALADER", "CAPITAL_ADEQUACY_RATIO"),
+            "core_tier1_capital_ratio_pct": ("HXYJBCZL", "CORE_TIER1_CAPITAL_RATIO"),
+        }
+    elif sector == "broker":
+        aliases = {
+            "roe_pct": ("ROEJQ", "ROE"),
+            "risk_coverage_ratio_pct": ("RISK_COVERAGE", "RISK_COVERAGE_RATIO"),
+            "capital_leverage_ratio_pct": ("CAPITAL_LEVERAGE_RATIO",),
+            "liquidity_coverage_ratio_pct": ("LIQUIDITY_COVERAGE_RATIO",),
+            "net_stable_funding_ratio_pct": ("NET_FUNDING_RATIO", "NET_STABLE_FUNDING_RATIO"),
+        }
+    else:
+        return {}
+
+    code = _code(symbol)
+    suffix = "SH" if code.startswith(("5", "6", "9")) else "SZ"
+    ak_symbol = f"{code}.{suffix}"
+    eastmoney_code = f"{suffix}{code}"
+    missing = list(aliases)
+    try:
+        rows = _records(akshare.stock_financial_analysis_indicator_em(symbol=ak_symbol, indicator="按报告期"))
+    except Exception:
+        logger.warning("Left-side sector financial indicators unavailable for %s", code, exc_info=True)
+        rows = []
+
+    eligible: list[tuple[date, dict[str, Any]]] = []
+    for row in rows:
+        if _date(row.get("REPORT_DATE") or row.get("REPORTDATE")) != report_period:
+            continue
+        notice = _date(row.get("NOTICE_DATE") or row.get("NOTICE_DATE_NAME"))
+        if notice is None:
+            # The corresponding income/cash-flow rows were already filtered by
+            # explicit point-in-time publication date in fetch_financial_prefill.
+            notice = announcement_at
+        if notice is not None and notice <= as_of:
+            eligible.append((notice, row))
+
+    metrics: dict[str, float] = {}
+    metric_sources: dict[str, str] = {}
+    selected_notice: date | None = None
+    if eligible:
+        selected_notice, row = max(eligible, key=lambda entry: entry[0])
+        for field, keys in aliases.items():
+            for key in keys:
+                value = _indicator_number(row.get(key))
+                if value is not None:
+                    # Eastmoney's LOAN_PROVISION_RATIO label is inconsistent
+                    # across F10 mirrors (coverage ratio vs reserve/loan ratio).
+                    # Coverage values are normally >100%; reject a low value
+                    # rather than turning an ambiguous 2-5% loan ratio into a
+                    # valid but misleading 0-point coverage score.
+                    if field == "provision_coverage_pct" and key == "LOAN_PROVISION_RATIO" and value < 100:
+                        continue
+                    metrics[field] = round(value, 4)
+                    metric_sources[field] = key
+                    missing.remove(field)
+                    break
+
+    source_url = (
+        "https://emweb.securities.eastmoney.com/pc_hsf10/pages/index.html"
+        f"?type=web&code={eastmoney_code}#/cwfx"
+    )
+    return {
+        "sector_type": sector,
+        "model_version": "eastmoney-f10-sector-v1",
+        "status": "available" if metrics else "unavailable",
+        "report_period": report_period.isoformat(),
+        "announcement_at": selected_notice.isoformat() if selected_notice else (announcement_at.isoformat() if announcement_at else ""),
+        "metrics": metrics,
+        "metric_sources": metric_sources,
+        "missing_fields": missing,
+        "source": "AKShare / 东方财富 F10 财务分析主要指标",
+        "source_urls": [source_url],
+    }
+
+
 def fetch_financial_prefill(
     symbol: str,
     signal_date: str,
@@ -468,24 +577,51 @@ def fetch_financial_prefill(
                 _date((cash_by_period.get(period) or {}).get("NOTICE_DATE"))
                 for period in quarters
             ]
-            announcement_at = max((item for item in notices if item), default=None)
+            report_notices = [
+                _date((profit_by_period.get(report_period) or {}).get("NOTICE_DATE")),
+                _date((cash_by_period.get(report_period) or {}).get("NOTICE_DATE")),
+            ]
+            announcement_at = max(
+                (item for item in report_notices if item),
+                default=max((item for item in notices if item), default=None),
+            )
 
             sw_industries = _sw_industry_map(as_of)
-            try:
-                debt_rows, results_rows = _peer_tables(akshare_module, report_period)
-                debt_ratio, peer_count, debt_percentile, reported_cash, industry = _peer_metrics(
-                    code, report_period, as_of, debt_rows, results_rows, sw_industries
-                )
-            except Exception:
-                logger.warning("Left-side same-period debt peer data unavailable for %s", code, exc_info=True)
-                debt_ratio, peer_count, debt_percentile, reported_cash, industry = None, None, None, None, None
-
             try:
                 balance_rows = _records(akshare_module.stock_balance_sheet_by_report_em(symbol=ak_symbol))
                 debt_details = _short_debt_details(balance_rows, report_period, as_of)
             except Exception:
                 logger.warning("Left-side balance detail data unavailable for %s", code, exc_info=True)
+                balance_rows = []
                 debt_details = _short_debt_details([], report_period, as_of)
+
+            balance_row = _as_of_periods(balance_rows, as_of).get(report_period) or {}
+            fallback_debt_ratio = _number(
+                balance_row.get("资产负债率")
+                or balance_row.get("DEBT_ASSET_RATIO")
+                or balance_row.get("ASSET_LIAB_RATIO")
+            )
+            if fallback_debt_ratio is None:
+                total_assets = _number(balance_row.get("TOTAL_ASSETS"))
+                total_liabilities = _number(balance_row.get("TOTAL_LIABILITIES"))
+                if total_assets is not None and total_assets > 0 and total_liabilities is not None and total_liabilities >= 0:
+                    fallback_debt_ratio = round(total_liabilities / total_assets * 100, 4)
+
+            try:
+                debt_rows, results_rows = _peer_tables(akshare_module, report_period)
+                debt_ratio, peer_count, debt_percentile, reported_cash, industry = _peer_metrics(
+                    code,
+                    report_period,
+                    as_of,
+                    debt_rows,
+                    results_rows,
+                    sw_industries,
+                    fallback_debt_ratio=fallback_debt_ratio,
+                    fallback_industry=str(balance_row.get("所处行业") or balance_row.get("行业") or "") or None,
+                )
+            except Exception:
+                logger.warning("Left-side same-period debt peer data unavailable for %s", code, exc_info=True)
+                debt_ratio, peer_count, debt_percentile, reported_cash, industry = None, None, None, None, None
 
             financial_data: dict[str, Any] = {
                 "annual_net_profit": _number((annual_row or {}).get("PARENT_NETPROFIT")),
@@ -494,8 +630,17 @@ def fetch_financial_prefill(
                 "adjusted_ttm_net_profit": _sum_periods(profit_by_period, quarters, "DEDUCT_PARENT_NETPROFIT"),
                 "operating_cash_flow_ttm": _sum_periods(cash_by_period, quarters, "NETCASH_OPERATE"),
                 "debt_ratio": debt_ratio,
+                "debt_ratio_source": (
+                    "AKShare / 东方财富个股同报告期资产负债表（总负债÷总资产）"
+                    if fallback_debt_ratio is not None and debt_ratio == fallback_debt_ratio
+                    else "AKShare / 东方财富同报告期全市场资产负债表"
+                ),
                 "debt_peer_percentile": debt_percentile,
                 "debt_peer_count": peer_count,
+                "debt_peer_sample_mode": (
+                    "limited_estimate" if peer_count is not None and 8 <= peer_count < 10
+                    else ("full" if peer_count is not None and peer_count >= 10 else "insufficient")
+                ),
                 "unrestricted_cash": None,
                 "short_term_debt": None,
                 "short_term_debt_details": debt_details,
@@ -511,9 +656,27 @@ def fetch_financial_prefill(
             }
 
             warnings: list[str] = []
+            sector_type = _sector_financial_type(industry or "")
+            sector_financials = _sector_financial_prefill(
+                akshare_module,
+                code,
+                sector_type,
+                report_period,
+                announcement_at,
+                as_of,
+            ) if sector_type else {}
+            if sector_financials:
+                financial_data["sector_financials"] = sector_financials
+                if sector_financials.get("missing_fields"):
+                    warnings.append(
+                        f"{('银行' if sector_type == 'bank' else '券商')}专项指标未齐："
+                        + "、".join(sector_financials["missing_fields"])
+                    )
             if industry and not financial_data["industry_point_in_time"]:
                 warnings.append("未能确认信号日时点的申万行业分类;当前分组来自报告期披露,不得当作历史行业")
             missing_fields = [key for key, reason in _MISSING_FIELD_REASONS.items() if financial_data.get(key) in (None, "")]
+            if sector_financials:
+                missing_fields.extend(sector_financials.get("missing_fields") or [])
             if "unrestricted_cash" in missing_fields:
                 warnings.append(_MISSING_FIELD_REASONS["unrestricted_cash"])
             if "short_term_debt" in missing_fields:
@@ -522,19 +685,26 @@ def fetch_financial_prefill(
                 else:
                     warnings.append("短债明细缺失或未披露：" + "、".join(debt_details["missing_components"]) + "；不能按零处理")
             if industry and _is_financial_industry(industry):
-                warnings.append("金融行业需专项财务模型；本次不生成同行负债分位")
-            elif peer_count is None or peer_count < 10:
-                warnings.append("同业可比有效样本不足10家时，负债质量评分保持未完成")
+                warnings.append("金融行业不生成同行负债分位；财务质量按所属行业专项指标计算")
+                if not sector_financials:
+                    warnings.append("当前金融细分行业暂无自动专项财务指标")
+            elif peer_count is None or peer_count < 8:
+                warnings.append("同业可比有效样本不足8家，不能计算负债质量分")
+            elif peer_count < 10:
+                warnings.append(f"同业有效样本仅{peer_count}家，低于正式门槛10家；仅允许生成小样本暂估分，仍需人工复核")
 
             cross_check: dict[str, Any]
-            if baostock_module is None:
-                try:
-                    baostock_module = importlib.import_module("baostock")
-                except ImportError:
-                    baostock_module = None
+            if baostock_module is False:
+                cross_check = {"provider": "BaoStock", "status": "not_requested", "message": "本次批量预填按单源暂估策略跳过 BaoStock，避免逐只重连造成访问压力"}
+            else:
+                if baostock_module is None:
+                    try:
+                        baostock_module = importlib.import_module("baostock")
+                    except ImportError:
+                        baostock_module = None
             if baostock_module is None:
                 cross_check = {"provider": "BaoStock", "status": "not_installed", "message": "当前环境未安装 BaoStock，未完成第二数据源交叉核对"}
-            else:
+            elif baostock_module is not False:
                 try:
                     cross_check = _baostock_check(
                         baostock_module,
@@ -558,12 +728,15 @@ def fetch_financial_prefill(
                 f"https://data.eastmoney.com/bbsj/{report_period:%Y%m%d}/yjbb.html",
             ]
             source = "AKShare / 东方财富公开财报"
+            if sector_financials and sector_financials.get("status") == "available":
+                source += "；东方财富 F10 金融专项指标"
             if cross_check.get("status") in {"matched", "partial", "conflict"}:
                 source += "；BaoStock 辅助交叉核对"
             evidence_lines = [
                 f"信号日：{as_of.isoformat()}；采用最近已公告报告期：{report_period.isoformat()}，披露日：{announcement_at.isoformat() if announcement_at else '缺失'}。",
                 "TTM 为最近四个已公告单季度值求和；每个报告公告日期均限制在信号日当日或之前。",
                 f"同行负债分位按同报告期、同一所处行业计算，排除目标股票及 ST 名称；有效同行数：{peer_count if peer_count is not None else '不可用'}。",
+                (f"金融专项指标来自同一报告期东方财富 F10；字段：{', '.join(sorted((sector_financials.get('metrics') or {}).keys())) or '缺失'}。" if sector_financials else ""),
                 "货币资金原值只放入 reported_monetary_funds；短债原始明细保存在 short_term_debt_details，参考合计仍需核对附注。",
                 f"第二来源状态：{cross_check.get('status', 'unavailable')}。",
                 "第三方源可能更新历史报表内容；回溯历史快照请对照当时公告原文，自动预填不会自动通过财务复核。",
@@ -579,6 +752,7 @@ def fetch_financial_prefill(
                 "source_urls": [equity_source_url, *peer_source_urls],
                 "ttm_quarters": [item.isoformat() for item in quarters],
                 "ttm_method": financial_data["ttm_method"],
+                "sector_financial_model": sector_financials.get("model_version", "") if sector_financials else "",
                 "debt_peer_method": "同报告期与同所处行业；剔除目标股、ST 名称和金融行业；同行数量不含目标股",
                 "warnings": warnings,
                 "missing_fields": {key: _MISSING_FIELD_REASONS[key] for key in missing_fields},

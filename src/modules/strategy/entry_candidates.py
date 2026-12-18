@@ -1659,6 +1659,7 @@ def refresh_entry_candidates(
 def list_entry_candidates(
     *,
     market: str = "",
+    markets: list[str] | None = None,
     status: str = "active",
     min_score: float = 0,
     limit: int = 20,
@@ -1682,8 +1683,11 @@ def list_entry_candidates(
                 return "", []
 
             q = db.query(EntryCandidate).filter(EntryCandidate.snapshot_date == snapshot)
+            selected_markets = [str(value).strip().upper() for value in (markets or []) if str(value).strip()]
             mkt = (market or "").strip().upper()
-            if mkt:
+            if markets is not None:
+                q = q.filter(EntryCandidate.stock_market.in_(selected_markets))
+            elif mkt:
                 q = q.filter(EntryCandidate.stock_market == mkt)
             st = (status or "").strip().lower()
             if st and st != "all":

@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import logging
 import threading
+from typing import Literal
 
 from fastapi import APIRouter, Query
 
@@ -77,6 +78,7 @@ def _refresh_worker(
     market_scan_limit: int,
     max_kline_symbols: int,
     limit_candidates: int,
+    markets: list[str] | None = None,
 ):
     _set_refresh_state(
         running=True,
@@ -92,6 +94,7 @@ def _refresh_worker(
             market_scan_limit=market_scan_limit,
             max_kline_symbols=max_kline_symbols,
             limit_candidates=limit_candidates,
+            markets=markets,
         )
         _set_refresh_state(
             running=False,
@@ -133,6 +136,7 @@ def _start_refresh_job(**kwargs) -> tuple[bool, dict]:
 @router.get("/entry-candidates")
 def get_entry_candidates(
     market: str = Query("", description="市场代码: CN/HK/US"),
+    markets: list[Literal["CN", "HK", "US"]] | None = Query(None, description="同时筛选多个市场，可重复传入 markets 参数"),
     status: str = Query("active", description="状态: active/inactive/all"),
     min_score: float = Query(0, ge=0, le=100),
     limit: int = Query(20, ge=1, le=500),
@@ -142,10 +146,12 @@ def get_entry_candidates(
     holding: str = Query("", description="持仓过滤: held/unheld/all"),
     strategy: str = Query("", description="策略标签过滤"),
 ):
+    selected_markets = markets if markets is not None else ([market.upper()] if market else None)
     if refresh:
-        refresh_entry_candidates()
+        refresh_entry_candidates(markets=selected_markets)
     return list_entry_candidates(
         market=market,
+        markets=selected_markets,
         status=status,
         min_score=min_score,
         limit=limit,
@@ -200,6 +206,7 @@ def get_strategy_catalog(enabled_only: bool = Query(True, description="仅返回
 @router.get("/strategy-signals")
 def get_strategy_signal_list(
     market: str = Query("", description="市场代码: CN/HK/US"),
+    markets: list[Literal["CN", "HK", "US"]] | None = Query(None, description="同时筛选多个市场，可重复传入 markets 参数"),
     status: str = Query("all", description="状态: active/inactive/all"),
     min_score: float = Query(0, ge=0, le=100),
     limit: int = Query(50, ge=1, le=500),
@@ -214,6 +221,7 @@ def get_strategy_signal_list(
 ):
     result = list_strategy_signals(
         market=market,
+        markets=markets,
         status=status,
         min_score=min_score,
         limit=limit,
@@ -271,8 +279,11 @@ def refresh_strategy_signal_list(
     market_scan_limit: int = Query(80, ge=20, le=500),
     max_kline_symbols: int = Query(72, ge=0, le=300),
     limit_candidates: int = Query(2000, ge=50, le=10000),
+    market: Literal["", "CN", "HK", "US"] = Query("", description="限制本次刷新市场；空值表示全部市场"),
+    markets: list[Literal["CN", "HK", "US"]] | None = Query(None, description="限制本次刷新涉及的多个市场；未传时使用 market 或全部市场"),
     wait: bool = Query(False, description="是否同步等待刷新完成（默认后台执行）"),
 ):
+    selected_markets = markets if markets is not None else ([market] if market else None)
     if wait:
         return refresh_strategy_signals(
             snapshot_date=snapshot_date,
@@ -281,6 +292,7 @@ def refresh_strategy_signal_list(
             market_scan_limit=market_scan_limit,
             max_kline_symbols=max_kline_symbols,
             limit_candidates=limit_candidates,
+            markets=selected_markets,
         )
 
     started, state = _start_refresh_job(
@@ -290,6 +302,7 @@ def refresh_strategy_signal_list(
         market_scan_limit=market_scan_limit,
         max_kline_symbols=max_kline_symbols,
         limit_candidates=limit_candidates,
+        markets=selected_markets,
     )
     latest_snapshot = _latest_strategy_snapshot()
     return {

@@ -15,11 +15,15 @@
 
 | 编号 | 名称 | 状态 | 负责人 | 实施计划 | 更新时间 |
 |---|---|---|---|---|---|
-| [FEAT-001](FEAT-001-a-share-data-enrichment.md) | A 股数据接入增强 | in_progress | hengeek | [实施目录](../impls/FEAT-001-a-share-data-enrichment/README.md) | 2026-11-12 |
+| [FEAT-001](FEAT-001-a-share-data-enrichment.md) | A 股数据接入增强 | in_progress | hengeek | [实施目录](../impls/FEAT-001-a-share-data-enrichment/README.md) | 2026-12-17 |
 | [FEAT-002](FEAT-002-market-center-and-stock-detail.md) | macOS 行情中心与个股详情 | validating | 待确认 | [plan](../impls/FEAT-002-market-center-and-stock-detail.plan.md) | 2026-11-12 |
-| [FEAT-003](FEAT-003-left-side-daily-automation.md) | 左侧策略每日自动更新与分析 | in_progress | hengeek | [实施方案](../impls/FEAT-003-left-side-daily-automation.md) | 2026-12-16 |
+| [FEAT-003](FEAT-003-left-side-daily-automation.md) | 左侧策略每日自动更新与分析 | in_progress | hengeek | [实施方案](../impls/FEAT-003-left-side-daily-automation.md) | 2026-12-17 |
 | [FEAT-004](FEAT-004-opportunity-stock-analysis.md) | 机会信号单股分析页 | in_progress | hengeek | [实施方案](../impls/FEAT-004-opportunity-stock-analysis.md) | 2026-12-16 |
 | [FEAT-005](FEAT-005-watchlist-baseline-performance.md) | 关注加入时价格与以来涨跌 | in_progress | hengeek | [实施方案](../impls/FEAT-005-watchlist-baseline-performance.md) | 2026-12-16 |
+| [FEAT-006](FEAT-006-opportunity-center.md) | 机会中心并列视图 | in_progress | hengeek | [实施方案](../impls/FEAT-006-opportunity-center.md) | 2026-12-17 |
+| [FEAT-007](FEAT-007-dual-paper-trading.md) | 双策略模拟盘页面 | in_progress | hengeek | [实施方案](../impls/FEAT-007-dual-paper-trading.md) | 2026-12-17 |
+| [FEAT-008](FEAT-008-left-side-financial-sector-models.md) | 左侧策略金融行业财务专项评分 | in_progress | hengeek | [实施方案](../impls/FEAT-008-left-side-financial-sector-models.md) | 2026-12-17 |
+| [FEAT-009](FEAT-009-left-side-score-data-provenance.md) | 左侧评分数据来源与缺项展示 | in_progress | hengeek | [实施方案](../impls/FEAT-009-left-side-score-data-provenance.md) | 2026-12-17 |
 
 ## 归档
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { leftSideApi, type LeftSideAIReport, type LeftSideBoard, type LeftSideRankingItem, type LeftSideSnapshot } from '@panwatch/api'
 import { Button } from '@panwatch/base-ui/components/ui/button'
 import { useConfirm } from '@panwatch/base-ui/components/ui/confirm-dialog'
@@ -33,12 +33,26 @@ function readableValue(value: unknown): string {
   try { return JSON.stringify(value) } catch { return String(value) }
 }
 
-export default function LeftSideOperations({ board, snapshotId, snapshot, candidates }: {
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map(readableValue).filter(Boolean) : []
+}
+
+function scoreBasisFor(score: CandidateAIScore, dimensionKey: string): Record<string, unknown> | null {
+  const all = score.score_data_basis
+  if (!all || typeof all !== 'object' || Array.isArray(all)) return null
+  const basis = (all as Record<string, unknown>)[dimensionKey]
+  return basis && typeof basis === 'object' && !Array.isArray(basis) ? basis as Record<string, unknown> : null
+}
+
+export default function LeftSideOperations({ active = true, board, snapshotId, snapshot, candidates }: {
+  active?: boolean
   board: LeftSideBoard
   snapshotId: string
   snapshot: LeftSideSnapshot | null
   candidates: LeftSideRankingItem[]
 }) {
+  const activeRef = useRef(active)
+  activeRef.current = active
   const { t } = useTranslation('leftSide')
   const tr = t as unknown as (key: string, options?: Record<string, unknown>) => string
   const { toast } = useToast()
@@ -47,16 +61,19 @@ export default function LeftSideOperations({ board, snapshotId, snapshot, candid
   const [reportLoading, setReportLoading] = useState(false)
 
   const loadReports = useCallback(async () => {
+    if (!activeRef.current) return
     if (!snapshotId) { setReports([]); return }
     try {
       const result = await leftSideApi.reports(snapshotId)
+      if (!activeRef.current) return
       setReports(result.items || [])
     } catch (error) {
+      if (!activeRef.current) return
       toast(error instanceof Error ? error.message : tr('workflow.failed'), 'error')
     }
-  }, [snapshotId, toast, tr])
+  }, [active, snapshotId, toast, tr])
 
-  useEffect(() => { void loadReports() }, [loadReports])
+  useEffect(() => { if (active) void loadReports() }, [active, loadReports])
 
   const scopedReports = useMemo(() => {
     if (snapshot?.parameters?.trigger_source === 'schedule') return reports
@@ -65,12 +82,13 @@ export default function LeftSideOperations({ board, snapshotId, snapshot, candid
   }, [reports, candidates, snapshot?.parameters])
   const pendingReport = useMemo(() => scopedReports.find(report => report.status === 'queued' || report.status === 'running'), [scopedReports])
   useEffect(() => {
-    if (!pendingReport) return
+    if (!active || !pendingReport) return
     const timer = window.setInterval(() => { void loadReports() }, 2500)
     return () => window.clearInterval(timer)
-  }, [pendingReport, loadReports])
+  }, [active, pendingReport, loadReports])
 
   useEffect(() => {
+    if (!active) return
     const scheduledSnapshotReady = snapshot?.parameters?.trigger_source === 'schedule'
       && (snapshot?.status === 'succeeded' || snapshot?.status === 'partial')
     if (!scheduledSnapshotReady || reports.length > 0) return
@@ -83,7 +101,7 @@ export default function LeftSideOperations({ board, snapshotId, snapshot, candid
       void loadReports()
     }, 2500)
     return () => window.clearInterval(timer)
-  }, [snapshot?.parameters, snapshot?.status, reports.length, loadReports])
+  }, [active, snapshot?.parameters, snapshot?.status, reports.length, loadReports])
 
   const generateReport = async () => {
     if (!snapshotId) return
@@ -139,6 +157,7 @@ export default function LeftSideOperations({ board, snapshotId, snapshot, candid
                     const action = readableValue(score.action)
                     const rationale = readableValue(score.rationale)
                     const evidence = readableValue(score.evidence)
+                    const basisMode = readableValue(score.score_data_basis_mode)
                     const financialQualityStatus = readableValue(score.financial_quality_status)
                     const financialQualityMissing = Array.isArray(score.financial_quality_missing) ? score.financial_quality_missing.map(readableValue).filter(Boolean).join('、') : ''
                     const knownParts = SCORE_DIMENSIONS.filter(dimension => scoreNumber(score, dimension.key) != null)
@@ -156,11 +175,34 @@ export default function LeftSideOperations({ board, snapshotId, snapshot, candid
                           {SCORE_DIMENSIONS.map(dimension => {
                             const value = scoreNumber(score, dimension.key)
                             const barWidth = value == null ? 0 : Math.min(100, Math.max(0, (value / dimension.cap) * 100))
+                            const basis = scoreBasisFor(score, dimension.key)
+                            const sources = stringList(basis?.sources)
+                            const availableFields = stringList(basis?.available_fields)
+                            const missingFields = stringList(basis?.missing_fields)
+                            const notProvidedFields = stringList(basis?.not_provided_fields)
                             return (
                               <div key={dimension.key} className="space-y-1">
                                 <div className="flex justify-between gap-2 text-[10px]"><span className="text-muted-foreground">{tr(`workflow.ai.dimensions.${dimension.label}`)}</span><span className="tabular-nums">{value == null ? '—' : value.toFixed(1)} / {dimension.cap}</span></div>
                                 <div role="progressbar" aria-label={tr(`workflow.ai.dimensions.${dimension.label}`)} aria-valuemin={0} aria-valuemax={dimension.cap} aria-valuenow={value == null ? 0 : Math.min(dimension.cap, Math.max(0, value))} className="h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-primary" style={{ width: `${barWidth}%` }} /></div>
                                 {dimension.key === 'earnings_score' && financialQualityStatus !== 'verified' && <p className="text-[10px] leading-4 text-muted-foreground">{tr(`workflow.ai.financialStatuses.${financialQualityStatus}`, { defaultValue: tr('workflow.ai.financialQualityPending') })}{financialQualityMissing ? ` · ${financialQualityMissing}` : ''}</p>}
+                                {basis && <details className="rounded-md border border-border/50 px-2 py-1.5 text-[10px] leading-4">
+                                  <summary className="cursor-pointer font-medium text-muted-foreground">{tr('workflow.ai.scoreData.title')}</summary>
+                                  <div className="mt-1.5 space-y-1.5">
+                                    {basisMode === 'current_state' && <p className="text-amber-700 dark:text-amber-300">{tr('workflow.ai.scoreData.currentState')}</p>}
+                                    {basisMode === 'unavailable' && <p className="text-amber-700 dark:text-amber-300">{tr('workflow.ai.scoreData.unavailable')}</p>}
+                                    {basisMode === 'report_time' && <p className="text-muted-foreground">{tr('workflow.ai.scoreData.reportTime')}</p>}
+                                    <p className="text-muted-foreground">{tr('workflow.ai.scoreData.note')}</p>
+                                    <p><span className="font-medium">{tr('workflow.ai.scoreData.sources')}:</span>{sources.length ? sources.map((source, sourceIndex) => {
+                                      const separator = source.startsWith('https://') ? -1 : source.indexOf('|')
+                                      const sourceLabel = separator >= 0 ? tr(`workflow.ai.scoreData.sourceLabels.${source.slice(0, separator)}`, { defaultValue: source.slice(0, separator) }) : ''
+                                      const sourceValue = separator >= 0 ? source.slice(separator + 1) : source
+                                      return <span key={`${source}-${sourceIndex}`}>{sourceIndex > 0 ? '、' : ' '}{sourceLabel && `${sourceLabel}: `}{sourceValue.startsWith('https://') ? <a className="break-all text-primary underline" href={sourceValue} target="_blank" rel="noreferrer">{sourceValue}</a> : sourceValue}</span>
+                                    }) : ` ${tr('workflow.ai.scoreData.noSources')}`}</p>
+                                    <p><span className="font-medium">{tr('workflow.ai.scoreData.available')}:</span> {availableFields.length ? availableFields.map(field => tr(`workflow.ai.scoreData.fields.${field}`, { defaultValue: field })).join('、') : tr('workflow.ai.scoreData.none')}</p>
+                                    <p><span className="font-medium">{tr('workflow.ai.scoreData.missing')}:</span> {missingFields.length ? missingFields.map(field => tr(`workflow.ai.scoreData.fields.${field}`, { defaultValue: field })).join('；') : tr('workflow.ai.scoreData.noMissing')}</p>
+                                    {notProvidedFields.length > 0 && <p><span className="font-medium">{tr('workflow.ai.scoreData.notProvided')}:</span> {notProvidedFields.map(field => tr(`workflow.ai.scoreData.fields.${field}`, { defaultValue: field })).join('、')}</p>}
+                                  </div>
+                                </details>}
                               </div>
                             )
                           })}

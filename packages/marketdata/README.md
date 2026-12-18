@@ -45,13 +45,17 @@ md = MarketData(config=StaticConfigProvider({
         SourceConfig(vendor="eastmoney", priority=5),  # CN/HK 长历史兜底
         SourceConfig(vendor="stooq",     priority=15), # US 兜底
     ],
-    "capital_flow": [SourceConfig(vendor="eastmoney", priority=0)],
+    "capital_flow": [
+        SourceConfig(vendor="eastmoney", priority=0), # 主源
+        SourceConfig(vendor="sina", priority=5),       # CN 备源；仅提供部分主力资金字段
+    ],
     "events":       [SourceConfig(vendor="eastmoney", priority=0)],
 }))
 
 md.quotes(["600519", "00700", "AAPL"])        # 跨市场,自动按市场分组 → list[Quote]
 md.klines("600519", market="CN", days=120)    # list[Bar]
-md.capital_flow("600519")                      # CapitalFlow | None
+md.klines("600519", market="CN", days=120, required_date="2026-12-16") # 要求覆盖指定交易日
+md.capital_flow("600519", required_date="2026-12-16") # 要求日期一致且含核心净流入值
 md.events(["600519"], since_days=7)            # list[EventItem]
 md.hot_stocks(market="CN", mode="turnover")    # list[HotStock](发现,不经 Engine)
 md.health()                                     # {vendor: {success_rate, p50_latency_ms, last_error, ...}}
@@ -64,8 +68,8 @@ md.health()                                     # {vendor: {success_rate, p50_la
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
 | `quotes` | `symbols, *, market=None` | `list[Quote]` | 批量报价。`symbols` 可跨市场;`market` 省略时按代码**自动识别**并分组,每市场走一次 Engine。 |
-| `klines` | `symbol, *, market, days=120, min_count=1` | `list[Bar]` | 单只日 K。`min_count`:某源条数 `< min_count` 视为不足→试下一个;全不足→返回最长的那个。 |
-| `capital_flow` | `symbol, *, market="CN"` | `CapitalFlow \| None` | 单只资金流向。 |
+| `klines` | `symbol, *, market, days=120, min_count=1, required_date=None` | `list[Bar]` | 单只日 K。`min_count`:某源条数 `< min_count` 视为不足→试下一个;全不足→返回最长的那个。提供 `required_date` 时会在选源前拒绝未覆盖该日的响应。 |
+| `capital_flow` | `symbol, *, market="CN", required_date=None` | `CapitalFlow \| None` | 单只资金流向。提供 `required_date` 时会在选源前拒绝日期不符或缺少 `main_net_inflow` 的响应，然后继续尝试下一启用源。 |
 | `events` | `symbols, *, market="CN", since_days=7` | `list[EventItem]` | 批量结构化事件(东财公告→类型/重要度启发式)。 |
 | `flash_news` | `*, market="CN", limit=50, keyword=None` | `list[FlashNews]` | 快讯(7×24)。**市场级**(`symbols` 恒空),仍走 Engine 做主备/缓存/健康度;`keyword` 在拿到结果后本地过滤 title/content。 |
 | `fundamentals` | `symbols, *, market=None` | `list[Fundamentals]` | 批量基本面/财务。跨市场自动分组,范式同 `quotes`。 |
@@ -142,7 +146,7 @@ class SourceConfig:
 
 `security_status` 虽是市场级请求，仍进 Engine 和 DataSource，以便配置、缓存、健康度与供应商自检；每个交易日按完整沪深北目录和精确日期停复牌记录返回类型化证券条目。
 
-**故障转移**:Engine 按 `ConfigProvider` 返回的 priority 顺序试 vendor,过滤 `enabled` + `supports_markets`;首个"成功且非空(kline 为 ≥`min_count`)"即返回并缓存;全失败返回空。每次取数经 `MetricsSink` 记录,`health()` 可读。
+**故障转移**:Engine 按 `ConfigProvider` 返回的 priority 顺序试 vendor,过滤 `enabled` + `supports_markets`;首个"成功且非空(kline 为 ≥`min_count`)"且通过调用方可选响应校验的结果即返回并缓存。校验失败会记录为该 vendor 失败，并继续下一启用源；全失败返回空。每次取数经 `MetricsSink` 记录,`health()` 可读。
 
 ### 权威表:`PACKAGE_VENDORS_BY_TYPE`
 

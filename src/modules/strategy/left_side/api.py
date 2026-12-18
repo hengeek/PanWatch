@@ -10,6 +10,7 @@ from src.modules.strategy.left_side import rankings
 from src.modules.strategy.left_side import workflows
 from src.modules.strategy.left_side import backtesting
 from src.modules.strategy.left_side import financial_data
+from src.modules.strategy.left_side import notifications
 from src.platform.persistence.models import LeftSideAIReport, LeftSideConditionalPlan, LeftSideExperimentAccount, LeftSideRankingSnapshot
 from src.platform.persistence.database import get_db
 from src.platform.persistence.models import LeftSideRankingItem
@@ -57,6 +58,7 @@ class ReviewUpdate(BaseModel):
 
 class ReportGenerateRequest(BaseModel):
     symbols: list[str] = Field(min_length=1, max_length=30)
+    include_risk_filtered_selected: bool = False
 
 
 class PlanCreate(BaseModel):
@@ -95,6 +97,19 @@ class ExperimentRunRequest(BaseModel):
 
 class ExperimentAccountStatusUpdate(BaseModel):
     status: str
+
+
+class ExperimentAccountSettingsUpdate(BaseModel):
+    starting_cash: float = Field(gt=0)
+    commission_rate: float = Field(ge=0)
+    minimum_commission: float = Field(ge=0)
+    stamp_tax_rate: float = Field(ge=0)
+    transfer_fee_rate: float = Field(ge=0)
+
+
+class ExperimentNotificationSettingsUpdate(BaseModel):
+    enabled: bool = False
+    channel_ids: list[int] = Field(default_factory=list, max_length=100)
 
 
 class BacktestReadinessRequest(BaseModel):
@@ -354,7 +369,11 @@ def get_reports(snapshot_id: str = Query(..., min_length=1), db: Session = Depen
 @router.post("/reports/generate")
 def generate_report(snapshot_id: str = Query(..., min_length=1), body: ReportGenerateRequest | None = None, db: Session = Depends(get_db)):
     try:
-        return workflows.generate_ai_report(snapshot_id, body.symbols if body else None)
+        return workflows.generate_ai_report(
+            snapshot_id,
+            body.symbols if body else None,
+            include_risk_filtered_selected=bool(body and body.include_risk_filtered_selected),
+        )
     except ValueError as exc:
         raise api_error(409, "left_side_report_input_invalid", str(exc))
 
@@ -430,10 +449,67 @@ def patch_experiment_account(account_id: str, body: ExperimentAccountStatusUpdat
         raise api_error(409, "left_side_experiment_account_update_failed", str(exc))
 
 
+@router.post("/simulation/accounts/{account_id}/reset")
+def post_experiment_account_reset(account_id: str, db: Session = Depends(get_db), actor: str | None = Depends(get_current_actor)):
+    try:
+        return workflows.reset_experiment_account(db, account_id, actor)
+    except ValueError as exc:
+        raise api_error(404, "left_side_experiment_account_not_found", str(exc))
+
+
+@router.put("/simulation/accounts/{account_id}/settings")
+def put_experiment_account_settings(account_id: str, body: ExperimentAccountSettingsUpdate, db: Session = Depends(get_db), actor: str | None = Depends(get_current_actor)):
+    try:
+        return workflows.update_experiment_account_settings(db, account_id, actor, body.model_dump())
+    except ValueError as exc:
+        raise api_error(409, "left_side_experiment_account_settings_failed", str(exc))
+
+
+@router.get("/simulation/accounts/{account_id}/notifications")
+def get_experiment_notification_settings(account_id: str, db: Session = Depends(get_db), actor: str | None = Depends(get_current_actor)):
+    try:
+        return notifications.get_settings(db, account_id, actor)
+    except ValueError as exc:
+        raise api_error(404, "left_side_experiment_account_not_found", str(exc))
+
+
+@router.put("/simulation/accounts/{account_id}/notifications")
+def put_experiment_notification_settings(account_id: str, body: ExperimentNotificationSettingsUpdate, db: Session = Depends(get_db), actor: str | None = Depends(get_current_actor)):
+    try:
+        return notifications.update_settings(
+            db,
+            account_id,
+            actor,
+            enabled=body.enabled,
+            channel_ids=body.channel_ids,
+        )
+    except ValueError as exc:
+        raise api_error(409, "left_side_notification_settings_invalid", str(exc))
+
+
+@router.post("/simulation/accounts/{account_id}/notifications/test")
+async def post_experiment_notification_test(account_id: str, db: Session = Depends(get_db), actor: str | None = Depends(get_current_actor)):
+    try:
+        await notifications.send_test(db, account_id, actor)
+        return {"ok": True}
+    except ValueError as exc:
+        raise api_error(400, "left_side_notification_test_failed", str(exc))
+
+
 @router.post("/simulation/accounts/{account_id}/run")
 def run_experiment_day(account_id: str, body: ExperimentRunRequest, db: Session = Depends(get_db), actor: str | None = Depends(get_current_actor)):
     try:
         return workflows.run_experiment_day(db, account_id, actor, body.plan_ids)
+    except ValueError as exc:
+        raise api_error(409, "left_side_experiment_run_blocked", str(exc))
+
+
+@router.post("/simulation/accounts/{account_id}/run-auto")
+async def run_auto_experiment_day(account_id: str, db: Session = Depends(get_db), actor: str | None = Depends(get_current_actor)):
+    try:
+        result = workflows.run_auto_experiment_day(db, account_id, actor)
+        await notifications.send_run_summary(db, account_id, actor, result)
+        return result
     except ValueError as exc:
         raise api_error(409, "left_side_experiment_run_blocked", str(exc))
 

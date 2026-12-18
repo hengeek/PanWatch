@@ -15,15 +15,17 @@ class CapitalFlow:
     name: str
 
     # 今日资金流（单位：元）
-    main_net_inflow: float      # 主力净流入
-    main_net_inflow_pct: float  # 主力净流入占比
-    super_net_inflow: float     # 超大单净流入
-    big_net_inflow: float       # 大单净流入
-    mid_net_inflow: float       # 中单净流入
-    small_net_inflow: float     # 小单净流入
+    main_net_inflow: float | None      # 主力净流入
+    main_net_inflow_pct: float | None  # 主力净流入占比
+    super_net_inflow: float | None     # 超大单净流入
+    big_net_inflow: float | None       # 大单净流入
+    mid_net_inflow: float | None       # 中单净流入
+    small_net_inflow: float | None     # 小单净流入
 
     # 5日资金流
     main_net_5d: float | None = None  # 5日主力净流入
+    date: str = ""
+    source: str = ""
 
 
 def get_market_data():
@@ -58,6 +60,8 @@ class CapitalFlowCollector:
             mid_net_inflow=md_cf.mid_net_inflow,
             small_net_inflow=md_cf.small_net_inflow,
             main_net_5d=md_cf.main_net_5d,
+            date=getattr(md_cf, "date", ""),
+            source=getattr(md_cf, "source", ""),
         )
         _FLOW_CACHE.set(cache_key, capital_flow)
         return capital_flow
@@ -70,17 +74,19 @@ class CapitalFlowCollector:
             return {"error": "无资金流向数据"}
 
         # 判断资金状态
-        if flow.main_net_inflow > 0:
-            if flow.main_net_inflow_pct > 10:
+        if flow.main_net_inflow is None:
+            status = "资金流数据缺失"
+        elif flow.main_net_inflow > 0:
+            if flow.main_net_inflow_pct is not None and flow.main_net_inflow_pct > 10:
                 status = "主力大幅流入"
-            elif flow.main_net_inflow_pct > 5:
+            elif flow.main_net_inflow_pct is not None and flow.main_net_inflow_pct > 5:
                 status = "主力明显流入"
             else:
                 status = "主力小幅流入"
         elif flow.main_net_inflow < 0:
-            if flow.main_net_inflow_pct < -10:
+            if flow.main_net_inflow_pct is not None and flow.main_net_inflow_pct < -10:
                 status = "主力大幅流出"
-            elif flow.main_net_inflow_pct < -5:
+            elif flow.main_net_inflow_pct is not None and flow.main_net_inflow_pct < -5:
                 status = "主力明显流出"
             else:
                 status = "主力小幅流出"
@@ -104,4 +110,6 @@ class CapitalFlowCollector:
             "mid_net_inflow": flow.mid_net_inflow,
             "small_net_inflow": flow.small_net_inflow,
             "trend_5d": trend_5d,
+            "date": flow.date,
+            "source": flow.source,
         }

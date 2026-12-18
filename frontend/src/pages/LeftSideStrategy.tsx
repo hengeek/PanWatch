@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, CheckCircle2, Clock3, Database, LineChart, RefreshCw, ShieldAlert } from 'lucide-react'
 import { fetchAPI, leftSideApi, type LeftSideBoard, type LeftSideRankingItem, type LeftSideSnapshot, type LeftSideStatusResponse } from '@panwatch/api'
 import { Button } from '@panwatch/base-ui/components/ui/button'
@@ -18,6 +19,12 @@ const BOARD_GROUPS: Array<{ key: 'valuation' | 'low' | 'drawdown'; boards: LeftS
   { key: 'low', boards: ['low_composite', 'low_60', 'low_250', 'low_1000'] },
   { key: 'drawdown', boards: ['drawdown_10', 'drawdown_30', 'drawdown_90'] },
 ]
+const LEFT_SIDE_BOARDS = new Set<LeftSideBoard>(BOARD_GROUPS.flatMap(group => group.boards))
+
+function initialLeftSideOffset(value: string | null): number {
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : 0
+}
 
 function fmt(value: number | null | undefined, digits = 2): string {
   if (value == null || !Number.isFinite(value)) return '--'
@@ -43,17 +50,26 @@ function progressOf(snapshot: LeftSideSnapshot | null): number {
   return snapshot.status === 'running' ? 5 : 0
 }
 
-export default function LeftSideStrategyPage() {
+export default function LeftSideStrategyPage({ active = true }: { active?: boolean }) {
+  const activeRef = useRef(active)
+  activeRef.current = active
   const { t } = useTranslation('leftSide')
+  const [searchParams, setSearchParams] = useSearchParams()
   const confirmAction = useConfirm()
   const { toast } = useToast()
   const tr = t as unknown as (key: string, options?: Record<string, unknown>) => string
+  const requestedBoard = searchParams.get('left_board')
+  const initialBoard = requestedBoard && LEFT_SIDE_BOARDS.has(requestedBoard as LeftSideBoard)
+    ? requestedBoard as LeftSideBoard
+    : 'low_composite'
+  const initialSnapshotId = searchParams.get('left_snapshot') || ''
+  const requestedFollowLatest = searchParams.get('left_follow_latest')
   const [status, setStatus] = useState<LeftSideStatusResponse | null>(null)
   const [snapshots, setSnapshots] = useState<LeftSideSnapshot[]>([])
-  const [selectedSnapshotId, setSelectedSnapshotId] = useState('')
-  const [followLatestSnapshot, setFollowLatestSnapshot] = useState(true)
-  const [board, setBoard] = useState<LeftSideBoard>('low_composite')
-  const [offset, setOffset] = useState(0)
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState(initialSnapshotId)
+  const [followLatestSnapshot, setFollowLatestSnapshot] = useState(requestedFollowLatest === '0' ? false : requestedFollowLatest === '1' || !initialSnapshotId)
+  const [board, setBoard] = useState<LeftSideBoard>(initialBoard)
+  const [offset, setOffset] = useState(() => initialLeftSideOffset(searchParams.get('left_offset')))
   const [items, setItems] = useState<LeftSideRankingItem[]>([])
   const [total, setTotal] = useState(0)
   const [riskExclusions, setRiskExclusions] = useState<Array<{ symbol: string; name: string; reasons: string[] }>>([])
@@ -65,8 +81,10 @@ export default function LeftSideStrategyPage() {
   const [quotes, setQuotes] = useState<Record<string, number | null>>({})
 
   const refreshStatus = useCallback(async () => {
+    if (!activeRef.current) return
     try {
       const [next, history] = await Promise.all([leftSideApi.status(), leftSideApi.snapshots()])
+      if (!activeRef.current) return
       setStatus(next)
       setSnapshots(history.items || [])
       setSelectedSnapshotId(current => followLatestSnapshot
@@ -74,45 +92,49 @@ export default function LeftSideStrategyPage() {
         : current || next.latest_completed?.snapshot_id || '')
       setStatusError('')
     } catch (error) {
+      if (!activeRef.current) return
       setStatusError(error instanceof Error ? error.message : tr('failed'))
     }
   }, [followLatestSnapshot, tr])
 
   useEffect(() => {
+    if (!active) return
     void refreshStatus()
     const timer = window.setInterval(() => { void refreshStatus() }, 4000)
     return () => window.clearInterval(timer)
-  }, [refreshStatus])
+  }, [active, refreshStatus])
 
   const snapshotId = selectedSnapshotId || status?.latest_completed?.snapshot_id || ''
   useEffect(() => {
-    let active = true
+    if (!active) return
+    let requestActive = true
     if (!snapshotId) {
       setItems([])
       setTotal(0)
       setLoadingRows(false)
-      return () => { active = false }
+      return () => { requestActive = false }
     }
     setLoadingRows(true)
     setRowsError('')
     leftSideApi.rankings(board, snapshotId, offset, PAGE_SIZE)
       .then(result => {
-        if (!active) return
+        if (!requestActive) return
         setItems(result.items || [])
         setTotal(result.total || 0)
         setRiskExclusions(result.risk_exclusions || [])
       })
       .catch(error => {
-        if (!active) return
+        if (!requestActive) return
         setRowsError(error instanceof Error ? error.message : tr('failed'))
       })
-      .finally(() => { if (active) setLoadingRows(false) })
-    return () => { active = false }
-  }, [board, offset, snapshotId, tr])
+      .finally(() => { if (requestActive) setLoadingRows(false) })
+    return () => { requestActive = false }
+  }, [active, board, offset, snapshotId, tr])
 
   // 当页标的今日涨跌:复用 /quotes/batch 实时行情,失败静默(列显示 --)。
   // 跟随页面 4 秒轮询节奏自动刷新,页面隐藏时暂停。
   const refreshQuotes = useCallback(() => {
+    if (!active) return
     if (items.length === 0) {
       setQuotes({})
       return
@@ -128,15 +150,27 @@ export default function LeftSideStrategyPage() {
         setQuotes(next)
       })
       .catch(() => setQuotes({}))
-  }, [items])
+  }, [active, items])
 
   useEffect(() => {
+    if (!active) return
     void refreshQuotes()
     const timer = window.setInterval(() => {
       if (!document.hidden) void refreshQuotes()
     }, 4000)
     return () => window.clearInterval(timer)
-  }, [refreshQuotes])
+  }, [active, refreshQuotes])
+
+  useEffect(() => {
+    const next = new URLSearchParams(searchParams)
+    next.set('left_board', board)
+    if (offset > 0) next.set('left_offset', String(offset))
+    else next.delete('left_offset')
+    if (selectedSnapshotId) next.set('left_snapshot', selectedSnapshotId)
+    else next.delete('left_snapshot')
+    next.set('left_follow_latest', followLatestSnapshot ? '1' : '0')
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true })
+  }, [board, followLatestSnapshot, offset, searchParams, selectedSnapshotId, setSearchParams])
 
   const current = status?.current || null
   const isRunning = current?.status === 'queued' || current?.status === 'running'
@@ -429,6 +463,7 @@ export default function LeftSideStrategyPage() {
       </section>
 
       <LeftSideOperations
+        active={active}
         board={board}
         snapshotId={snapshotId}
         snapshot={selectedSnapshot}

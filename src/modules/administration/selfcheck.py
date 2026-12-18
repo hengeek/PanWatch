@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 SLOW_MS = 4000          # 超过算「慢」
 PROBE_TIMEOUT_S = 20    # 单项探测超时
+DS_PROBE_TIMEOUT_S = 150 # 数据源探测超时(BaoStock 市场级查询在 37 项并发探测下串行可达 ~60s+,留资源争抢余量)
 
 
 def classify_hint(category: str, error: str | None) -> str:
@@ -133,6 +134,13 @@ async def probe_datasource(source) -> dict:
     except Exception as e:
         return _item("datasource", f"ds:{source.id}", source.name, "fail",
                      int((time.monotonic() - t0) * 1000), str(e))
+
+
+def _datasource_probe_lock_key(source) -> str | None:
+    """共享外部会话的数据源(如 BaoStock)以 lock_path 串行探测,避免并发互抢导致超时。"""
+    cfg = getattr(source, "config", None) or {}
+    lock_path = cfg.get("lock_path") if isinstance(cfg, dict) else None
+    return str(lock_path) if lock_path else None
 
 
 async def probe_ai_model(model, service) -> dict:
@@ -269,11 +277,13 @@ async def probe_scheduler() -> dict:
 
 async def _guard(coro, fallback: dict) -> dict:
     """给每个 probe 套超时;探测自身已 try/except,这里只兜超时/异常。"""
+    # 全市场级数据源探测(如 BaoStock 上市信息/ST 名单)真实耗时可达 30-40s,放宽到 60s。
+    timeout = DS_PROBE_TIMEOUT_S if fallback["category"] == "datasource" else PROBE_TIMEOUT_S
     try:
-        return await asyncio.wait_for(coro, timeout=PROBE_TIMEOUT_S)
+        return await asyncio.wait_for(coro, timeout=timeout)
     except asyncio.TimeoutError:
         return _item(fallback["category"], fallback["key"], fallback["name"],
-                     "fail", PROBE_TIMEOUT_S * 1000, f"探测超时(>{PROBE_TIMEOUT_S}s)")
+                     "fail", timeout * 1000, f"探测超时(>{timeout}s)")
     except Exception as e:  # pragma: no cover - 防御
         return _item(fallback["category"], fallback["key"], fallback["name"],
                      "fail", 0, str(e))
@@ -346,10 +356,22 @@ async def run_selfcheck(*, db=None, notify_send: bool = False, keys=None, includ
         report_language = resolve_report_language(db)
         keyset = set(keys) if keys is not None else None
         targets = [t for t in _enumerate(db, include_system) if keyset is None or t["key"] in keyset]
-        tasks = [
-            _guard(_probe_for(t, notify_send, report_language), _identity(t))
-            for t in targets
-        ]
+        # 共享同一外部会话锁的数据源(如 3 个 Baostock 探测)必须串行,否则互抢会话互相超时;
+        # 其余探测照常并发。
+        locks: dict[str, asyncio.Lock] = {}
+        tasks = []
+        for t in targets:
+            probe = _probe_for(t, notify_send, report_language)
+            lock_key = _datasource_probe_lock_key(t["_obj"]) if t.get("_kind") == "ds" else None
+            if lock_key is None:
+                tasks.append(_guard(probe, _identity(t)))
+                continue
+
+            async def _serialized(probe, lock):
+                async with lock:
+                    return await probe
+
+            tasks.append(_guard(_serialized(probe, locks.setdefault(lock_key, asyncio.Lock())), _identity(t)))
         items = list(await asyncio.gather(*tasks)) if tasks else []
         summary = {
             "total": len(items),

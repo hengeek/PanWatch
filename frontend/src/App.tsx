@@ -1,6 +1,6 @@
 import { Suspense, useState, useEffect, useRef } from 'react'
 import { Routes, Route, NavLink, useLocation, Navigate } from 'react-router-dom'
-import { TrendingUp, Bot, ScrollText, Settings, List, Database, Clock, LayoutDashboard, Github, BellRing, Sparkles, Activity, ClipboardCheck, MessageCircle, Compass, LineChart } from 'lucide-react'
+import { TrendingUp, Bot, ScrollText, Settings, List, Database, Clock, LayoutDashboard, Github, BellRing, Sparkles, Activity, ClipboardCheck, MessageCircle, Compass } from 'lucide-react'
 import { useTheme } from '@/hooks/use-theme'
 import { appApi } from '@panwatch/api/app'
 import { fetchAPI, isAuthenticated } from '@panwatch/api/client'
@@ -22,7 +22,7 @@ const {
   LoginPage,
   DashboardPage,
   GettingStartedPage,
-  OpportunitiesPage,
+  OpportunityCenterPage,
   OpportunityStockAnalysisPage,
   StocksPage,
   AgentsPage,
@@ -32,7 +32,8 @@ const {
   AnalysisDetailPage,
   PriceAlertsPage,
   PaperTradingPage,
-  LeftSideStrategyPage,
+  PaperTradingLayoutPage,
+  LeftSidePaperTradingPage,
   EvaluationsPage,
   AssistantPage,
 } = routePages
@@ -41,9 +42,8 @@ const NAV_ITEMS: Array<{ to: string; icon: typeof LayoutDashboard; labelKey: Nav
   { to: '/', icon: LayoutDashboard, labelKey: 'home' },
   { to: '/portfolio', icon: List, labelKey: 'portfolio' },
   { to: '/assistant', icon: MessageCircle, labelKey: 'assistant' },
-  { to: '/opportunities', icon: Sparkles, labelKey: 'opportunities' },
+  { to: '/opportunities', icon: Sparkles, labelKey: 'opportunityCenter' },
   { to: '/paper-trading', icon: Activity, labelKey: 'paperTrading' },
-  { to: '/strategy-lab', icon: LineChart, labelKey: 'leftSide' },
   { to: '/alerts', icon: BellRing, labelKey: 'alerts' },
   { to: '/agents', icon: Bot, labelKey: 'agents' },
   { to: '/evaluations', icon: ClipboardCheck, labelKey: 'evaluations' },
@@ -307,13 +307,18 @@ function App() {
               <Route path="/" element={<DashboardPage />} />
               <Route path="/getting-started" element={<GettingStartedPage />} />
               <Route path="/opportunities/stock/:market/:symbol" element={<OpportunityStockAnalysisPage />} />
-              <Route path="/opportunities" element={<OpportunitiesPage />} />
+              <Route path="/opportunities" element={<OpportunityCenterPage />} />
               <Route path="/portfolio" element={<StocksPage />} />
               <Route path="/agents" element={<AgentsPage />} />
               <Route path="/evaluations" element={<EvaluationsPage />} />
               <Route path="/history" element={<HistoryPage />} />
-              <Route path="/paper-trading" element={<PaperTradingPage />} />
-              <Route path="/strategy-lab" element={<LeftSideStrategyPage />} />
+              <Route path="/paper-trading" element={<PaperTradingLayoutPage />}>
+                <Route index element={<Navigate to="/paper-trading/market" replace />} />
+                <Route path="market" element={<PaperTradingPage />} />
+                <Route path="left-side" element={<LeftSidePaperTradingPage />} />
+                <Route path="*" element={<Navigate to="/paper-trading/market" replace />} />
+              </Route>
+              <Route path="/strategy-lab" element={<Navigate to="/opportunities?view=left-side" replace />} />
               <Route path="/alerts" element={<PriceAlertsPage />} />
               <Route path="/assistant" element={<AssistantPage />} />
               <Route path="/assistant/:conversationId" element={<AssistantPage />} />

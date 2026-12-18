@@ -2686,6 +2686,55 @@ def _m158_left_side_auto_risk_verification(conn: Connection) -> None:
         _add_column_if_missing(conn, sql.split()[2], column, sql)
 
 
+def _m159_left_side_simulation_cursor(conn: Connection) -> None:
+    """Persist the last complete daily bar processed by each left-side account."""
+    _add_column_if_missing(
+        conn,
+        "left_side_experiment_accounts",
+        "last_simulated_date",
+        "ALTER TABLE left_side_experiment_accounts ADD COLUMN last_simulated_date TEXT",
+    )
+
+
+def _m160_left_side_equity_snapshots(conn: Connection) -> None:
+    """Persist complete or explicitly incomplete daily equity valuations per left-side account."""
+    conn.execute(
+        text(
+            """
+CREATE TABLE IF NOT EXISTS left_side_experiment_equity_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT NOT NULL REFERENCES left_side_experiment_accounts(id) ON DELETE CASCADE,
+  trading_date TEXT NOT NULL,
+  cash REAL NOT NULL,
+  market_value REAL NOT NULL DEFAULT 0,
+  total_equity REAL,
+  valuation_complete INTEGER NOT NULL DEFAULT 1,
+  missing_symbols JSON NOT NULL DEFAULT '[]',
+  marks JSON NOT NULL DEFAULT '{}',
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT uq_left_side_experiment_equity_date UNIQUE(account_id, trading_date)
+)
+"""
+        )
+    )
+    _create_index_if_missing(
+        conn,
+        "ix_left_side_experiment_equity_account_date",
+        "CREATE INDEX ix_left_side_experiment_equity_account_date ON left_side_experiment_equity_snapshots(account_id, trading_date)",
+    )
+
+
+def _m161_left_side_score_data(conn: Connection) -> None:
+    """Store automatically collected score inputs with their immutable snapshot."""
+    _add_column_if_missing(
+        conn,
+        "left_side_ranking_items",
+        "score_data",
+        "ALTER TABLE left_side_ranking_items ADD COLUMN score_data JSON DEFAULT '{}'",
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(101, "agent_config_kind_and_visibility", _m101_agent_config_kind),
     Migration(102, "backfill_agent_kind_data", _m102_backfill_agent_kind),
@@ -2745,6 +2794,9 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(156, "left_side_delisted_filter_count", _m156_left_side_delisted_filter_count),
     Migration(157, "left_side_active_catalog_filter_count", _m157_left_side_active_catalog_filter_count),
     Migration(158, "left_side_auto_risk_verification", _m158_left_side_auto_risk_verification),
+    Migration(159, "left_side_simulation_cursor", _m159_left_side_simulation_cursor),
+    Migration(160, "left_side_daily_equity_snapshots", _m160_left_side_equity_snapshots),
+    Migration(161, "left_side_score_data", _m161_left_side_score_data),
 )
 
 

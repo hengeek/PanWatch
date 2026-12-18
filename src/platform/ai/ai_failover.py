@@ -105,6 +105,9 @@ def classify_ai_error(exc: Exception) -> str:
     # 其余带 HTTP 状态码的异常:5xx 视为可降级,4xx 视为致命
     status = getattr(exc, "status_code", None)
     if isinstance(status, int):
+        # 499 表示上游取消了当前请求;尝试下一候选模型有机会完成分析。
+        if status == 499:
+            return ERR_SWITCH
         return ERR_SWITCH if status >= 500 else ERR_FATAL
     # 未知异常:保守降级(下一候选可能是不同服务商,或链耗尽后统一抛)
     return ERR_SWITCH

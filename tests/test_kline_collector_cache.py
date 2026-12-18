@@ -83,6 +83,53 @@ def test_empty_result_negative_cached_then_retries(monkeypatch):
     assert fake.calls == 2, "冷却过后应重新联网重试"
 
 
+def test_same_snapshot_retry_bypasses_negative_cache_for_missing_signal_date(monkeypatch):
+    calls = []
+    bars = _mk_bars(120)
+    bars[-1].date = "2026-12-16"
+
+    class DateAwareMarketData:
+        def klines(self, symbol, *, market, days, min_count=1, required_date=None):
+            calls.append(required_date)
+            return [] if len(calls) == 1 else list(bars)
+
+    monkeypatch.setattr(kline_collector, "get_market_data", lambda: DateAwareMarketData())
+    collector = kline_collector.KlineCollector(MarketCode.CN)
+
+    assert collector.get_klines("600519", days=120, required_date="2026-12-16") == []
+    retried = collector.get_klines(
+        "600519", days=120, required_date="2026-12-16", retry_missing=True
+    )
+
+    assert calls == ["2026-12-16", "2026-12-16"]
+    assert len(retried) == 120 and retried[-1].date == "2026-12-16"
+
+
+def test_same_snapshot_retry_bypasses_negative_cache_for_short_history(monkeypatch):
+    calls = []
+    short_bars = _mk_bars(20)
+    short_bars[-1].date = "2026-12-16"
+    full_bars = _mk_bars(120)
+    full_bars[-1].date = "2026-12-16"
+
+    class ShortHistoryThenFullMarketData:
+        def klines(self, symbol, *, market, days, min_count=1, required_date=None):
+            calls.append(required_date)
+            return list(short_bars if len(calls) == 1 else full_bars)
+
+    monkeypatch.setattr(kline_collector, "get_market_data", lambda: ShortHistoryThenFullMarketData())
+    collector = kline_collector.KlineCollector(MarketCode.CN)
+
+    first = collector.get_klines("600519", days=120, required_date="2026-12-16")
+    retried = collector.get_klines(
+        "600519", days=120, required_date="2026-12-16", retry_missing=True
+    )
+
+    assert len(first) == 20 and first[-1].date == "2026-12-16"
+    assert calls == ["2026-12-16", "2026-12-16"]
+    assert len(retried) == 120 and retried[-1].date == "2026-12-16"
+
+
 def test_get_kline_summary_fetches_klines_once(monkeypatch):
     """K线摘要应只取一次 K线(原来 30天 + 120天双取),指标复用同一份。"""
     calls = {"n": 0}

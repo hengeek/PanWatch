@@ -203,7 +203,7 @@ export default function OpportunityStockAnalysisPage() {
 
   const goBack = () => {
     const requestedPath = routeState?.from || searchParams.get('from') || ''
-    const fallback = analysisSource === 'left-side' ? '/strategy-lab' : '/opportunities'
+    const fallback = analysisSource === 'left-side' ? '/opportunities?view=left-side' : '/opportunities'
     navigate(requestedPath.startsWith('/') && !requestedPath.startsWith('//') ? requestedPath : fallback)
   }
 

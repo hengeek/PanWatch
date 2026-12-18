@@ -3,14 +3,23 @@ import asyncio
 import logging
 import re
 
+import httpx
 from openai import BadRequestError
 
 from pan_investment_research import ModelReply
 
+from src.platform.ai.ai_client import (
+    AI_CONNECT_TIMEOUT_SECONDS,
+    AI_POOL_TIMEOUT_SECONDS,
+    AI_REQUEST_TIMEOUT_SECONDS,
+    AI_WRITE_TIMEOUT_SECONDS,
+)
 from src.platform.ai.ai_failover import _mark_fail, _mark_ok, classify_ai_error, ERR_FATAL
 from .context_limits import estimate_input_tokens, minimum_output_tokens, parse_context_limit
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS = AI_REQUEST_TIMEOUT_SECONDS
 
 
 class ResearchModelGateway:
@@ -63,7 +72,7 @@ class ResearchModelGateway:
         candidates = self.client._iter_candidates() if hasattr(self.client, "_iter_candidates") else [(self.client, self.client.model)]
         last_error = None
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout if timeout is not None else None
+        deadline = loop.time() + (timeout if timeout is not None else DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS)
 
         async def call(client, kwargs):
             options = {"max_retries": 0}
@@ -71,7 +80,12 @@ class ResearchModelGateway:
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     raise TimeoutError("research model deadline")
-                options["timeout"] = remaining
+                options["timeout"] = httpx.Timeout(
+                    remaining,
+                    connect=min(AI_CONNECT_TIMEOUT_SECONDS, remaining),
+                    write=min(AI_WRITE_TIMEOUT_SECONDS, remaining),
+                    pool=min(AI_POOL_TIMEOUT_SECONDS, remaining),
+                )
             return await client.client.with_options(**options).chat.completions.create(**kwargs)
 
         required_output = minimum_output_tokens(schema)
@@ -100,6 +114,8 @@ class ResearchModelGateway:
                 try:
                     reply = await call(client, kwargs)
                 except Exception as exc:
+                    if loop.time() >= deadline:
+                        raise TimeoutError("AI service request timed out") from exc
                     limit = parse_context_limit(exc) if isinstance(exc, BadRequestError) else None
                     if limit:
                         self.context_limits[identity] = limit

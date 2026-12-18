@@ -450,3 +450,192 @@ def test_marketdata_news_by_keyword(monkeypatch):
     assert out[0].title == "光伏板块行业动态"
     sent = json.loads(calls[0]["param"])
     assert sent["keyword"] == "光伏"
+
+
+# ---------------------------------------------------------------------------
+# szse(深交所官方公告备胎)
+# ---------------------------------------------------------------------------
+
+def test_szse_ann_parses(monkeypatch):
+    payload = {
+        "data": [
+            {"title": "2026年半年度分红派息实施公告", "publishTime": "2026-07-17 08:00:00",
+             "attachPath": "/PDF/2026/07/AN20260717001.pdf"},
+            {"title": "", "publishTime": "2026-07-17 09:00:00", "attachPath": "/x.pdf"},  # 无标题跳过
+        ]
+    }
+    captured = {}
+
+    def fake_post(url, **kwargs):
+        captured.update(url=url, **kwargs)
+        return payload
+
+    monkeypatch.setattr(news_mod, "market_post", fake_post)
+    out = news_mod.SzseAnnNewsVendor().fetch([Symbol.parse("000858")], {})
+    assert len(out) == 1
+    a = out[0]
+    assert isinstance(a, NewsArticle)
+    assert a.source == "szse"
+    assert a.title == "2026年半年度分红派息实施公告"
+    assert a.publish_time == datetime(2026, 7, 17, 0, 0, 0, tzinfo=timezone.utc)
+    assert a.symbols == ["000858"]
+    assert a.importance == 2  # 命中"分红"
+    assert a.url == "https://disc.static.szse.cn/download/PDF/2026/07/AN20260717001.pdf"
+    assert captured["json_body"]["stock"] == ["000858"]
+
+
+def test_szse_ann_skips_sh_stocks_without_request(monkeypatch):
+    called = []
+    monkeypatch.setattr(news_mod, "market_post", lambda *a, **k: called.append(k) or {})
+    # 沪市(6 开头)与港股不覆盖 → 直接返回空,不请求
+    assert news_mod.SzseAnnNewsVendor().fetch([Symbol.parse("600519")], {}) == []
+    assert news_mod.SzseAnnNewsVendor().fetch([Symbol.parse("00700")], {}) == []
+    assert called == []
+
+
+def test_szse_ann_failure_returns_empty(monkeypatch):
+    monkeypatch.setattr(news_mod, "market_post", lambda *a, **k: None)
+    assert news_mod.SzseAnnNewsVendor().fetch([Symbol.parse("000001")], {}) == []
+    monkeypatch.setattr(news_mod, "market_post", lambda *a, **k: {"data": "not-a-list"})
+    assert news_mod.SzseAnnNewsVendor().fetch([Symbol.parse("000001")], {}) == []
+
+
+# ---------------------------------------------------------------------------
+# cninfo(巨潮公告备胎)
+# ---------------------------------------------------------------------------
+
+def test_cninfo_ann_parses(monkeypatch):
+    # orgId 映射命中 + 公告解析
+    monkeypatch.setattr(news_mod, "_CNINFO_ORGID_LOADED", True)
+    monkeypatch.setattr(news_mod, "_CNINFO_ORGID_MAP", {"600519": "gssh0600519"})
+
+    payload = {"announcements": [
+        {"announcementId": "ANN2026", "announcementTitle": "贵州茅台2026年中期权益分派实施公告",
+         "announcementTime": 1784553600000,  # 2026-07-20 16:00 UTC
+         "adjunctUrl": "finalpage/2026-07-20/1224393213.PDF"},
+        {"announcementId": "", "announcementTitle": "", "announcementTime": None},  # 空标题跳过
+    ]}
+    captured = {}
+
+    def fake_post(url, **kwargs):
+        captured.update(url=url, **kwargs)
+        return payload
+
+    monkeypatch.setattr(news_mod, "market_post", fake_post)
+    out = news_mod.CninfoAnnNewsVendor().fetch([Symbol.parse("600519")], {})
+    assert len(out) == 1
+    a = out[0]
+    assert isinstance(a, NewsArticle)
+    assert a.source == "cninfo"
+    assert a.external_id == "ANN2026"
+    assert "权益分派" in a.title
+    assert a.symbols == ["600519"]
+    assert a.url == "https://www.cninfo.com.cn/new/disclosure/detail?annoId=ANN2026"
+    assert captured["form_body"]["stock"] == "600519,gssh0600519"
+
+
+def test_cninfo_non_a_share_returns_empty(monkeypatch):
+    called = []
+    monkeypatch.setattr(news_mod, "market_post", lambda *a, **k: called.append(k) or {})
+    assert news_mod.CninfoAnnNewsVendor().fetch([Symbol.parse("AAPL")], {}) == []
+    assert news_mod.CninfoAnnNewsVendor().fetch([], {}) == []
+    assert called == []
+
+
+def test_cninfo_failure_returns_empty(monkeypatch):
+    monkeypatch.setattr(news_mod, "_CNINFO_ORGID_LOADED", True)
+    monkeypatch.setattr(news_mod, "_CNINFO_ORGID_MAP", {"600519": "gssh0600519"})
+    monkeypatch.setattr(news_mod, "market_post", lambda *a, **k: None)
+    assert news_mod.CninfoAnnNewsVendor().fetch([Symbol.parse("600519")], {}) == []
+    monkeypatch.setattr(news_mod, "market_post", lambda *a, **k: {"announcements": "bad"})
+    assert news_mod.CninfoAnnNewsVendor().fetch([Symbol.parse("600519")], {}) == []
+
+
+def test_cninfo_orgid_fallback_old_format(monkeypatch):
+    # 映射表未命中 → 老格式 gs{prefix}0{code}
+    monkeypatch.setattr(news_mod, "_CNINFO_ORGID_LOADED", True)
+    monkeypatch.setattr(news_mod, "_CNINFO_ORGID_MAP", {})
+    assert news_mod._cninfo_orgid("600519", {}) == "gssh0600519"
+    assert news_mod._cninfo_orgid("000858", {}) == "gssz0000858"
+    assert news_mod._cninfo_orgid("920001", {}) == "gsbj0920001"  # gs+bj+0+920001 = 11 字符,与 gssh0600519 同构
+
+
+def test_cninfo_orgid_map_loaded_once(monkeypatch):
+    # 首次调用拉映射表,之后不再拉(进程级缓存)
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        return {"stockList": [{"code": "600519", "orgId": "gssh0600519"}]}
+
+    monkeypatch.setattr(news_mod, "_CNINFO_ORGID_LOADED", False)
+    monkeypatch.setattr(news_mod, "_CNINFO_ORGID_MAP", {})
+    monkeypatch.setattr(news_mod, "market_get", fake_get)
+    assert news_mod._cninfo_orgid("600519", {}) == "gssh0600519"
+    assert news_mod._cninfo_orgid("600519", {}) == "gssh0600519"
+    assert len(calls) == 1  # 只拉了一次
+
+
+def test_news_dedup_same_announcement_across_announcement_sources(monkeypatch):
+    """同一公告从东财/深交所/巨潮三源各出一条(external_id 不同、标题带各自标点/空格习惯)
+    → 聚合层按归一化标题去重,只保留优先级最高的源;不同标的同名标题不误杀。"""
+    from datetime import timedelta
+
+    def fake_vendor_fetch(self, symbols, config):
+        return []
+
+    # 构造三源同公告:标题带不同标点/空格/前后缀习惯
+    anns_by_source = {
+        "eastmoney": NewsArticle(source="eastmoney", external_id="AN1",
+                                 title="五粮液:第七届董事会2026年第14次会议决议公告",
+                                 content="", publish_time=datetime(2026, 12, 4, 8, 0, tzinfo=timezone.utc),
+                                 symbols=["000858"], url="https://eastmoney/1"),
+        "szse": NewsArticle(source="szse", external_id="szse-pdf-1",
+                            title="五 粮 液：第七届董事会2026年第14次会议决议公告",
+                            content="", publish_time=datetime(2026, 12, 4, 8, 5, tzinfo=timezone.utc),
+                            symbols=["000858"], url="https://szse/1"),
+        "cninfo": NewsArticle(source="cninfo", external_id="ANN-1",
+                              title="第七届董事会2026年第14次会议决议公告",  # 巨潮无公司前缀
+                              content="", publish_time=datetime(2026, 12, 4, 8, 10, tzinfo=timezone.utc),
+                              symbols=["000858"], url="https://cninfo/1"),
+    }
+    monkeypatch.setattr(news_mod, "_CNINFO_ORGID_LOADED", True)
+    monkeypatch.setattr(news_mod, "_CNINFO_ORGID_MAP", {"000858": "gssz0000858"})
+
+    md = MarketData(config=StaticConfigProvider({"news": [
+        SourceConfig(vendor="eastmoney", config={}, enabled=True, priority=2),
+        SourceConfig(vendor="szse", config={}, enabled=True, priority=3),
+        SourceConfig(vendor="cninfo", config={}, enabled=True, priority=4),
+    ]}))
+
+    def fake_fetch(self, symbols, config):
+        return [anns_by_source[self.name]]
+
+    for cls_name in ("EastmoneyAnnNewsVendor", "SzseAnnNewsVendor", "CninfoAnnNewsVendor"):
+        cls = getattr(news_mod, cls_name)
+        monkeypatch.setattr(cls, "fetch", fake_fetch)
+
+    out = md.news(["000858"], market="CN")  # 不传 now → 不做窗口过滤
+    titles = [a.source for a in out]
+    assert titles == ["eastmoney"]  # 三源 → 只留优先级最高的东财
+
+    # 不同标的的同名标题不误杀
+    def fake_fetch_two(self, symbols, config):
+        if self.name == "eastmoney":
+            return [NewsArticle(source="eastmoney", external_id="E1",
+                                title="2026年半年度分红派息实施公告", content="",
+                                publish_time=datetime(2026, 12, 4, 8, 0, tzinfo=timezone.utc),
+                                symbols=["000001"])]
+        return [NewsArticle(source="cninfo", external_id="C1",
+                            title="2026年半年度分红派息实施公告", content="",
+                            publish_time=datetime(2026, 12, 4, 8, 0, tzinfo=timezone.utc),
+                            symbols=["600519"])]
+    monkeypatch.setattr(news_mod.EastmoneyAnnNewsVendor, "fetch", fake_fetch_two)
+    monkeypatch.setattr(news_mod.CninfoAnnNewsVendor, "fetch", fake_fetch_two)
+    md2 = MarketData(config=StaticConfigProvider({"news": [
+        SourceConfig(vendor="eastmoney", config={}, enabled=True, priority=2),
+        SourceConfig(vendor="cninfo", config={}, enabled=True, priority=4),
+    ]}))
+    out2 = md2.news(["000001", "600519"], market="CN")
+    assert {(a.source, tuple(a.symbols)) for a in out2} == {
+        ("eastmoney", ("000001",)), ("cninfo", ("600519",))}

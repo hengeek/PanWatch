@@ -87,6 +87,10 @@ def test_reconcile_deletes_orphans_keeps_user_custom_and_fills_missing_defaults(
     # 缺失的默认被补回
     assert ("kline", "eastmoney") in remaining
     assert ("kline", "ths") in remaining
+    flow_primary = remaining[("capital_flow", "eastmoney")]
+    flow_backup = remaining[("capital_flow", "sina")]
+    assert flow_primary.enabled and flow_primary.priority == 0
+    assert flow_backup.enabled and flow_backup.priority == 5
     assert ("valuation_history", "eastmoney") in remaining
     baostock_valuation = remaining[("valuation_history", "baostock")]
     assert baostock_valuation.config["lock_path"].endswith("baostock-valuation.lock")

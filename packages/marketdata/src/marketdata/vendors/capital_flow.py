@@ -32,14 +32,13 @@ def _cn_exchange_prefix(code: str) -> str:
     return "sz"
 
 
-def _safe_float(value) -> float:
-    """将字符串或数字安全转换为 float,无效值返回 0.0。"""
-    if value is None or value == "" or value == "-":
-        return 0.0
+def _optional_float(value) -> float | None:
+    if value is None or str(value).strip().casefold() in {"", "-", "--", "none", "nan"}:
+        return None
     try:
         return float(value)
     except (ValueError, TypeError):
-        return 0.0
+        return None
 
 
 class EastmoneyCapitalFlowVendor(CapitalFlowVendor):
@@ -98,22 +97,29 @@ class EastmoneyCapitalFlowVendor(CapitalFlowVendor):
 
         # 5日主力净流入(klines 从旧到新,取最后5条的主力净额之和)
         last_five = klines[-5:] if len(klines) >= 5 else klines
-        main_net_5d = 0.0
-        for line in last_five:
-            line_parts = str(line).split(",")
-            if len(line_parts) >= 2:
-                main_net_5d += _safe_float(line_parts[1])
+        five_day_values = [
+            _optional_float(str(line).split(",")[1])
+            for line in last_five
+            if len(str(line).split(",")) >= 2
+        ]
+        main_net_5d = (
+            sum(five_day_values)
+            if len(five_day_values) == len(last_five) and all(value is not None for value in five_day_values)
+            else None
+        )
 
         return [CapitalFlow(
             symbol=str(d.get("code") or sym.code),
             name=str(d.get("name") or ""),
-            main_net_inflow=_safe_float(parts[1]),      # 主力净流入
-            main_net_inflow_pct=_safe_float(parts[6]),  # 主力净流入占比
-            super_net_inflow=_safe_float(parts[5]),      # 超大单净流入
-            big_net_inflow=_safe_float(parts[4]),        # 大单净流入
-            mid_net_inflow=_safe_float(parts[3]),         # 中单净流入
-            small_net_inflow=_safe_float(parts[2]),       # 小单净流入
+            main_net_inflow=_optional_float(parts[1]),      # 主力净流入
+            main_net_inflow_pct=_optional_float(parts[6]),  # 主力净流入占比
+            super_net_inflow=_optional_float(parts[5]),      # 超大单净流入
+            big_net_inflow=_optional_float(parts[4]),        # 大单净流入
+            mid_net_inflow=_optional_float(parts[3]),         # 中单净流入
+            small_net_inflow=_optional_float(parts[2]),       # 小单净流入
             main_net_5d=main_net_5d,                      # 5日主力净流入
+            date=str(parts[0]).strip()[:10],
+            source=self.name,
         )]
 
 
@@ -121,8 +127,7 @@ class SinaCapitalFlowVendor(CapitalFlowVendor):
     """资金流向 vendor:新浪(CN 单市场,东财之外的第二源)。
 
     端点 MoneyFlow.ssl_qsfx_zjlrqs(资金流入趋势)实测只提供「主力」+「超大单」两档
-    净额,没有大/中/小单细分——这两档字段按东财 vendor 的同形字段填 0.0,保持
-    CapitalFlow 结构一致,不抛异常、不伪造数据。
+    净额,没有大/中/小单细分——缺少的字段保持 None,不伪装成零值。
     """
 
     name = "sina"
@@ -171,17 +176,20 @@ class SinaCapitalFlowVendor(CapitalFlowVendor):
 
         # 新浪按 opendate 降序返回(最新在前),取最近 5 条求主力净额之和
         last_five = rows[:5]
-        main_net_5d = sum(_safe_float(row.get("netamount")) for row in last_five)
+        five_day_values = [_optional_float(row.get("netamount")) for row in last_five]
+        main_net_5d = sum(five_day_values) if all(value is not None for value in five_day_values) else None
 
         latest = rows[0]
         return [CapitalFlow(
             symbol=sym.code,
             name="",  # 新浪该端点不返回股票名称
-            main_net_inflow=_safe_float(latest.get("netamount")),       # 主力净流入
-            main_net_inflow_pct=_safe_float(latest.get("ratioamount")),  # 主力净流入占比
-            super_net_inflow=_safe_float(latest.get("r0_net")),          # 超大单净流入
-            big_net_inflow=0.0,     # 新浪该端点无大单细分
-            mid_net_inflow=0.0,     # 新浪该端点无中单细分
-            small_net_inflow=0.0,   # 新浪该端点无小单细分
+            main_net_inflow=_optional_float(latest.get("netamount")),       # 主力净流入
+            main_net_inflow_pct=_optional_float(latest.get("ratioamount")),  # 主力净流入占比
+            super_net_inflow=_optional_float(latest.get("r0_net")),          # 超大单净流入
+            big_net_inflow=None,     # 新浪该端点无大单细分
+            mid_net_inflow=None,     # 新浪该端点无中单细分
+            small_net_inflow=None,   # 新浪该端点无小单细分
             main_net_5d=main_net_5d,  # 5日主力净流入
+            date=str(latest.get("opendate") or "")[:10],
+            source=self.name,
         )]

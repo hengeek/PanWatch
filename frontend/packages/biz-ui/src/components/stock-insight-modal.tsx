@@ -343,10 +343,16 @@ export default function StockInsightModal(props: {
   const { toast } = useToast()
   const { palette } = useMarketColors()
   const { t, i18n } = useTranslation('bizUi')
-  const tr = (key: string, options?: Record<string, unknown>) =>
-    (t as unknown as (key: string, options?: Record<string, unknown>) => string)(`stockInsight.${key}`, options)
-  const klineTr = (key: string, options?: Record<string, unknown>) =>
-    (t as unknown as (key: string, options?: Record<string, unknown>) => string)(`kline.${key}`, options)
+  const tr = useCallback(
+    (key: string, options?: Record<string, unknown>) =>
+      (t as unknown as (key: string, options?: Record<string, unknown>) => string)(`stockInsight.${key}`, options),
+    [t]
+  )
+  const klineTr = useCallback(
+    (key: string, options?: Record<string, unknown>) =>
+      (t as unknown as (key: string, options?: Record<string, unknown>) => string)(`kline.${key}`, options),
+    [t]
+  )
   const locale = (i18n.resolvedLanguage || i18n.language).toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN'
   const english = locale === 'en-US'
   const agentLabel = (name: string) => name === 'daily_report' ? tr('reports.afterMarketAgent') : name === 'premarket_outlook' ? tr('reports.premarketAgent') : name
@@ -392,6 +398,8 @@ export default function StockInsightModal(props: {
   const [watchingStock, setWatchingStock] = useState<StockItem | null>(null)
   const [watchToggleLoading, setWatchToggleLoading] = useState(false)
   const [autoSuggesting, setAutoSuggesting] = useState(false)
+  const [autoSuggestionError, setAutoSuggestionError] = useState<string | null>(null)
+  const [autoSuggestionRun, setAutoSuggestionRun] = useState<{ traceId: string; startedAt: number } | null>(null)
   const [imageExporting, setImageExporting] = useState(false)
   const [holdingAgg, setHoldingAgg] = useState<{
     quantity: number
@@ -403,6 +411,9 @@ export default function StockInsightModal(props: {
   const [holdingLoaded, setHoldingLoaded] = useState(false)
   const [holdingLoadError, setHoldingLoadError] = useState(false)
   const autoTriggeredRef = useRef<Record<string, number>>({})
+  const currentAutoSuggestionKeyRef = useRef(`${market}:${symbol}`)
+  currentAutoSuggestionKeyRef.current = `${market}:${symbol}`
+  const resetAutoSuggestionKeyRef = useRef(`${market}:${symbol}`)
   const stockCacheRef = useRef<Record<string, StockItem>>({})
   const resolvedName = useMemo(() => props.stockName || quote?.name || symbol, [props.stockName, quote?.name, symbol])
 
@@ -437,7 +448,7 @@ export default function StockInsightModal(props: {
   }, [symbol, market])
 
   const loadSuggestions = useCallback(async () => {
-    if (!symbol) return
+    if (!symbol) return []
     const data = await insightApi.suggestions<any[]>(symbol, {
       market,
       limit: 20,
@@ -461,6 +472,7 @@ export default function StockInsightModal(props: {
       meta: item.meta,
     })) as SuggestionInfo[]
     setSuggestions(list)
+    return list
   }, [symbol, market, includeExpiredSuggestions])
 
   const loadNews = useCallback(async () => {
@@ -703,8 +715,16 @@ export default function StockInsightModal(props: {
 
   useEffect(() => {
     if (!props.open || !symbol) return
+    const suggestionKey = `${market}:${symbol}`
+    const symbolChanged = resetAutoSuggestionKeyRef.current !== suggestionKey
+    if (symbolChanged) resetAutoSuggestionKeyRef.current = suggestionKey
     setTab('overview')
     setSuggestions([])
+    if (symbolChanged) {
+      setAutoSuggesting(false)
+      setAutoSuggestionError(null)
+      setAutoSuggestionRun(null)
+    }
     setNews([])
     setAnnouncements([])
     setReports([])
@@ -1203,17 +1223,20 @@ export default function StockInsightModal(props: {
     }
   }, [hasHolding, market, resolvedName, symbol, toast, watchingStock])
 
-  const triggerAutoAiSuggestion = useCallback(async () => {
+  const triggerAutoAiSuggestion = useCallback(async (ignoreCooldown = false) => {
     // 自动建议仅针对”确认未持仓”的股票，且不自动创建股票/绑定 Agent。
     if (!symbol || !market || !holdingLoaded || holdingLoadError || hasHolding || autoSuggesting) return
     const key = `${market}:${symbol}`
     const lastTs = autoTriggeredRef.current[key] || 0
-    if (Date.now() - lastTs < 5 * 60 * 1000) return
+    if (!ignoreCooldown && Date.now() - lastTs < 5 * 60 * 1000) return
     autoTriggeredRef.current[key] = Date.now()
     setAutoSuggesting(true)
+    setAutoSuggestionError(null)
+    setAutoSuggestionRun(null)
     try {
       // 使用盘中分析生成详情页建议，输入来自行情和结构化技术指标。
-      await stocksApi.triggerAgent(0, 'intraday_monitor', {
+      const requestKey = `${market}:${symbol}`
+      const response = await stocksApi.triggerAgent(0, 'intraday_monitor', {
         allow_unbound: true,
         symbol,
         market,
@@ -1221,23 +1244,95 @@ export default function StockInsightModal(props: {
         bypass_throttle: true,
         bypass_market_hours: true,
       })
-      // 异步模式：triggerAgent 立即返回，轮询等待建议生成
-      const before = Date.now()
-      const poll = setInterval(async () => {
-        if (Date.now() - before > 120_000) { clearInterval(poll); setAutoSuggesting(false); return }
-        await loadSuggestions()
-      }, 5_000)
-      await loadSuggestions()
-      setTimeout(() => clearInterval(poll), 125_000)
-      return
+      if (currentAutoSuggestionKeyRef.current !== requestKey) return
+      if (!response.trace_id) {
+        throw new Error(response.message || tr('cards.generationFailed'))
+      }
+      setAutoSuggestionRun({ traceId: response.trace_id, startedAt: Date.now() })
+      // 首屏先刷新一次；后续由任务状态轮询确认终态。
+      await loadSuggestions().catch(() => undefined)
     } catch (e) {
-      toast(
-        e instanceof Error ? e.message : tr('messages.autoSuggestionFailed'),
-        'error'
-      )
+      if (currentAutoSuggestionKeyRef.current !== `${market}:${symbol}`) return
+      const message = e instanceof Error ? e.message : tr('messages.autoSuggestionFailed')
+      setAutoSuggestionError(message)
+      toast(message, 'error')
       setAutoSuggesting(false)
     }
-  }, [symbol, market, resolvedName, holdingLoaded, holdingLoadError, hasHolding, autoSuggesting, loadSuggestions, toast])
+  }, [symbol, market, resolvedName, holdingLoaded, holdingLoadError, hasHolding, autoSuggesting, loadSuggestions, toast, tr])
+
+  useEffect(() => {
+    if (!props.open || !autoSuggestionRun) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const { traceId, startedAt } = autoSuggestionRun
+    const terminalFailure = (message: string) => {
+      if (cancelled) return
+      setAutoSuggestionError(message)
+      setAutoSuggestionRun(null)
+      setAutoSuggesting(false)
+      toast(message, 'error')
+    }
+
+    const poll = async () => {
+      if (cancelled) return
+      const elapsedMs = Date.now() - startedAt
+      const [progressResult, suggestionsResult] = await Promise.allSettled([
+        tradingAgentsApi.getProgress(traceId),
+        loadSuggestions(),
+      ])
+      if (cancelled) return
+
+      if (progressResult.status === 'fulfilled') {
+        const progress = progressResult.value
+        if (progress.status === 'success') {
+          const completion = progress.completion
+          if (progress.run?.error?.trim()) {
+            terminalFailure(progress.run.error.trim())
+            return
+          }
+          if (completion && !['complete', 'skipped'].includes(completion)) {
+            const message = ['timeout', 'budget_exhausted'].includes(completion)
+              ? tr('cards.generationTimedOut')
+              : completion === 'risk_rejected'
+                ? tr('cards.generationReviewRequired')
+                : tr('cards.generationFailed')
+            terminalFailure(message)
+            return
+          }
+          setAutoSuggestionRun(null)
+          setAutoSuggesting(false)
+          if (suggestionsResult.status === 'rejected') {
+            setAutoSuggestionError(tr('cards.generationResultLoadFailed'))
+          } else if (suggestionsResult.value.length === 0) {
+            setAutoSuggestionError(tr('cards.generationNoResult'))
+          } else {
+            setAutoSuggestionError(null)
+          }
+          return
+        }
+        if (progress.status === 'failed' || progress.status === 'stale') {
+          terminalFailure(progress.run?.error?.trim() || tr('cards.generationFailed'))
+          return
+        }
+        if (progress.status === 'not_found' && elapsedMs >= 30_000) {
+          terminalFailure(tr('cards.generationStatusUnavailable'))
+          return
+        }
+      }
+
+      if (elapsedMs >= 180_000) {
+        terminalFailure(tr('cards.generationTimedOut'))
+        return
+      }
+      timer = setTimeout(() => { void poll() }, 5_000)
+    }
+
+    void poll()
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [props.open, autoSuggestionRun, loadSuggestions, toast, tr])
 
   useEffect(() => {
     if (!props.open || !symbol) return
@@ -1576,11 +1671,24 @@ export default function StockInsightModal(props: {
                             ))}
                           </div>
                         )}
-                        <div className="text-[10px] text-primary min-h-[14px]">{autoSuggesting && suggestions.length === 0 ? tr('cards.generatingSuggestion') : ''}</div>
                       </div>
                     ) : (
                       <div className="text-[12px] text-muted-foreground py-6">
-                        {autoSuggesting ? tr('cards.generatingSuggestionWait') : tr('cards.noSuggestion')}
+                        {autoSuggesting ? tr('cards.generatingSuggestionWait') : autoSuggestionError ? '' : tr('cards.noSuggestion')}
+                      </div>
+                    )}
+                    {autoSuggestionError && (
+                      <div role="alert" className="mt-2 flex items-start justify-between gap-3 rounded-lg border border-destructive/20 bg-destructive/5 p-2.5 text-[11px] text-foreground">
+                        <span className="min-w-0 break-words">{autoSuggestionError}</span>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 shrink-0 px-2 text-[11px]"
+                          disabled={autoSuggesting}
+                          onClick={() => { void triggerAutoAiSuggestion(true) }}
+                        >
+                          {tr('cards.retrySuggestion')}
+                        </Button>
                       </div>
                     )}
                   </div>
@@ -1765,6 +1873,20 @@ export default function StockInsightModal(props: {
                     />
                   </div>
                 </div>
+                {autoSuggestionError && (
+                  <div role="alert" className="card flex items-start justify-between gap-3 border-destructive/20 bg-destructive/5 p-3 text-[12px]">
+                    <span className="min-w-0 break-words text-foreground">{autoSuggestionError}</span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="shrink-0"
+                      disabled={autoSuggesting}
+                      onClick={() => { void triggerAutoAiSuggestion(true) }}
+                    >
+                      {tr('cards.retrySuggestion')}
+                    </Button>
+                  </div>
+                )}
                 {suggestions.length === 0 ? (
                   technicalFallbackSuggestion ? (
                     <div className="card p-4">

@@ -26,6 +26,11 @@ class TestUnwrapPayload:
     def test_double_layer(self):
         assert nb._unwrap_payload({"data": {"data": {"hgt": [], "sgt": []}}}) == {"hgt": [], "sgt": []}
 
+    def test_flat_payload_passthrough(self):
+        """2026-12-17 实抓:当前真实响应是顶层 {time,hgt,sgt},无 data 包裹层。"""
+        flat = {"time": ["09:30", "09:31"], "hgt": [0.1, 0.2], "sgt": [1.0, 2.0]}
+        assert nb._unwrap_payload(flat) == flat
+
     def test_not_a_dict_returns_empty(self):
         assert nb._unwrap_payload(None) == {}
         assert nb._unwrap_payload("not a dict") == {}
@@ -42,6 +47,17 @@ class TestLastPoint:
         series = [{"time": "09:30", "value": 1.1}, {"time": "09:31", "value": 1.5}]
         t, v = nb._last_point(series)
         assert t == "09:31" and v == 1.5
+
+    def test_plain_numeric_series_with_parallel_times(self):
+        """2026-12-17 实抓:hgt/sgt 是纯数值数组,时间在平行 time 数组。"""
+        series = [0.0, 0.03, 0.04, -9.28]
+        times = ["09:30", "10:00", "14:00", "15:00"]
+        t, v = nb._last_point(series, times=times)
+        assert t == "15:00" and v == -9.28
+
+    def test_plain_numeric_series_without_times(self):
+        t, v = nb._last_point([1.0, 2.5])
+        assert t is None and v == 2.5
 
     def test_empty_or_invalid_returns_none_none(self):
         assert nb._last_point([]) == (None, None)

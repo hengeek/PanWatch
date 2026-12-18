@@ -39,7 +39,17 @@ export default function StockAnalysisLink({
 }: StockAnalysisLinkProps) {
   const location = useLocation()
   const query = new URLSearchParams()
-  const from = `${location.pathname}${location.search}`
+  const fromParams = new URLSearchParams(location.search)
+  if (source === 'left-side') {
+    fromParams.set('view', 'left-side')
+    if (snapshotId) {
+      fromParams.set('left_snapshot', snapshotId)
+      fromParams.set('left_follow_latest', '0')
+    }
+    if (board) fromParams.set('left_board', board)
+  }
+  const fromSearch = fromParams.toString()
+  const from = `${location.pathname}${fromSearch ? `?${fromSearch}` : ''}`
   if (from !== '/') query.set('from', from)
   if (name) query.set('name', name)
   if (source) query.set('source', source)

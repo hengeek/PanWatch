@@ -10,19 +10,32 @@ from src.platform.observability import otel
 
 logger = logging.getLogger(__name__)
 
+AI_REQUEST_TIMEOUT_SECONDS = 120.0
+AI_CONNECT_TIMEOUT_SECONDS = 5.0
+AI_WRITE_TIMEOUT_SECONDS = 30.0
+AI_POOL_TIMEOUT_SECONDS = 10.0
+
 
 class AIClient:
     """OpenAI 协议兼容的 AI 客户端"""
 
     def __init__(self, base_url: str, api_key: str, model: str = "", proxy: str = ""):
+        timeout = httpx.Timeout(
+            AI_REQUEST_TIMEOUT_SECONDS,
+            connect=AI_CONNECT_TIMEOUT_SECONDS,
+            write=AI_WRITE_TIMEOUT_SECONDS,
+            pool=AI_POOL_TIMEOUT_SECONDS,
+        )
         kwargs = {
             "base_url": base_url,
             "api_key": api_key,
+            "timeout": timeout,
+            "max_retries": 0,
         }
         # 直连模型服务：禁用 httpx 读取 ALL_PROXY/all_proxy 等代理环境变量。
         # 本机 shell 常带 socks5://127.0.0.1:7890，openai 的 httpx2 在 trust_env
         # 下会因缺少 socksio 直接构造失败（ImportError），与模型地址无关。
-        kwargs["http_client"] = httpx.AsyncClient(trust_env=False)
+        kwargs["http_client"] = httpx.AsyncClient(timeout=timeout, trust_env=False)
         self.client = AsyncOpenAI(**kwargs)
         # 保留原始配置作为实例属性,供需要桥接到第三方 LLM 框架的 agent 使用
         # (e.g. TradingAgents 需要 base_url+api_key 重新构造 langchain 的 LLM)

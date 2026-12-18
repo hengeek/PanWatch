@@ -378,7 +378,7 @@ DATA_SOURCE_SEEDS: list[dict] = [
                 "cookies": "",
                 "description": "雪球个股新闻聚合，需要登录 cookie",
             },
-            "enabled": False,
+            "enabled": False,  # 2026-12 实测被阿里云 WAF 拦截(纯 HTTP 返回挑战页,与 cookie 无关),默认关;东财资讯与深交所公告可覆盖个股新闻
             "priority": 0,
             "supports_batch": True,
             "test_symbols": list(DEFAULT_TEST_SYMBOLS),
@@ -401,6 +401,26 @@ DATA_SOURCE_SEEDS: list[dict] = [
             "enabled": True,
             "priority": 2,
             "supports_batch": True,  # 支持批量查询
+            "test_symbols": list(DEFAULT_TEST_SYMBOLS),
+        },
+        {
+            "name": "深交所官方公告",
+            "type": "news",
+            "provider": "szse",
+            "config": {"description": "深交所官方公告接口,深市(0/3开头)带 PDF 直链(免 key);东财公告被封时兜底,沪市不覆盖。"},
+            "enabled": True,
+            "priority": 3,   # 东财公告(2)之后 → 深市兜底
+            "supports_batch": False,  # 逐只请求
+            "test_symbols": ["000858"],  # 必须含深市代码:本源只覆盖深市,沪市探测码必返空
+        },
+        {
+            "name": "巨潮公告",
+            "type": "news",
+            "provider": "cninfo",
+            "config": {"description": "巨潮资讯网官方公告,沪深北全市场覆盖(免 key);东财公告被封且深交所只补深市时的沪市/北交所兜底。"},
+            "enabled": True,
+            "priority": 4,   # 深交所(3)之后 → 全市场第三路
+            "supports_batch": False,  # 逐只请求
             "test_symbols": list(DEFAULT_TEST_SYMBOLS),
         },
         # K线数据源
@@ -435,11 +455,21 @@ DATA_SOURCE_SEEDS: list[dict] = [
             "test_symbols": list(DEFAULT_TEST_SYMBOLS),
         },
         {
+            "name": "上交所官方日K",
+            "type": "kline",
+            "provider": "sse",
+            "config": {"description": "上交所行情站官方日线,沪深全历史不复权带成交额(免 key);东财 K线被封时兜底,不含北交所与港股。"},
+            "enabled": True,
+            "priority": 6,   # 东财(5)之后 → 东财被封时的 CN 兜底
+            "supports_batch": False,
+            "test_symbols": list(DEFAULT_TEST_SYMBOLS),
+        },
+        {
             "name": "Stooq K线",
             "type": "kline",
             "provider": "stooq",
             "config": {"description": "Stooq 美股日线兜底(免 key)。"},
-            "enabled": True,
+            "enabled": False,  # 2026-12 实测本机 IP 被 JS 算力挑战+Access denied 双重风控,默认关;腾讯 US 日线(0)可用
             "priority": 15,  # US 兜底(腾讯 0 之后)
             "supports_batch": False,
             "test_symbols": list(DEFAULT_TEST_SYMBOLS),
@@ -453,7 +483,7 @@ DATA_SOURCE_SEEDS: list[dict] = [
                 "在 config.proxy 填写代理地址后启用,作港股 K线第二源/美股更稳兜底。",
                 "proxy": "",
             },
-            "enabled": False,  # 需代理,默认关(同 YFinance 口径),用户配好 proxy 再开
+            "enabled": False,  # 各部署环境需自行配置可用代理后再启用
             "priority": 20,  # US/HK 最后兜底
             "supports_batch": False,
             "test_symbols": list(DEFAULT_TEST_SYMBOLS),
@@ -749,6 +779,19 @@ DATA_SOURCE_SEEDS: list[dict] = [
             "test_symbols": [],
         },
         {
+            "name": "沪深官方龙虎榜",
+            "type": "dragon_tiger",
+            "provider": "official_lhb",
+            "config": {
+                "description": "沪深交易所官方龙虎榜(市场级,零鉴权权威一手);东财龙虎榜被封时兜底,不含北交所。需配 test_date 测试。",
+                "test_date": "",
+            },
+            "enabled": True,
+            "priority": 5,
+            "supports_batch": False,
+            "test_symbols": [],
+        },
+        {
             "name": "东财融资融券",
             "type": "margin",
             "provider": "eastmoney",
@@ -757,6 +800,16 @@ DATA_SOURCE_SEEDS: list[dict] = [
             "priority": 0,
             "supports_batch": True,
             "test_symbols": list(DEFAULT_TEST_SYMBOLS),
+        },
+        {
+            "name": "沪深官方两融",
+            "type": "margin",
+            "provider": "official_margin",
+            "config": {"description": "上交所/深交所官方两融明细(按 symbol 路由,零鉴权);东财两融被封时兜底,不含北交所。"},
+            "enabled": True,
+            "priority": 5,
+            "supports_batch": False,
+            "test_symbols": ["600519", "000858"],  # 必须沪深各一:官方源按交易所分接口
         },
         {
             "name": "东财股东户数",
@@ -799,7 +852,7 @@ DATA_SOURCE_SEEDS: list[dict] = [
                 "viewport": {"width": 1280, "height": 900},
                 "extra_wait_ms": 3000,
             },
-            "enabled": True,
+            "enabled": False,  # 2026-12 实测本机 IP 被雪球 WAF 拦截,页面为挑战页无行情图,默认关
             "priority": 0,
             "supports_batch": False,
             "test_symbols": list(DEFAULT_TEST_SYMBOLS),
@@ -812,7 +865,7 @@ DATA_SOURCE_SEEDS: list[dict] = [
                 "viewport": {"width": 1280, "height": 900},
                 "extra_wait_ms": 2000,
             },
-            "enabled": False,
+            "enabled": True,  # 2026-12 实测 7.4s 出图,雪球 WAF 后的默认截图源
             "priority": 1,
             "supports_batch": False,
             "test_symbols": list(DEFAULT_TEST_SYMBOLS),
@@ -1649,6 +1702,17 @@ async def trigger_agent_for_stock(
                 notify_sent=bool(raw.get("notified", False)),
                 model_label=context.model_label,
             )
+        except asyncio.CancelledError:
+            record_agent_run(
+                agent_name=agent_name,
+                status="failed",
+                error="AI 分析请求被取消，未生成结果。请检查 AI 服务状态后重试。",
+                duration_ms=int((time.monotonic() - start) * 1000),
+                trace_id=trace_id,
+                trigger_source="manual",
+                model_label=context.model_label,
+            )
+            raise
         except Exception as e:
             from src.platform.ai.errors import diagnostic_ai_error_message
 

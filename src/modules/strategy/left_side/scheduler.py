@@ -8,7 +8,7 @@ import time
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from src.modules.strategy.left_side import rankings, workflows
+from src.modules.strategy.left_side import rankings, score_data, workflows
 from src.platform.persistence.database import SessionLocal
 from src.platform.persistence.models import LeftSideRankingSnapshot
 from src.platform.scheduling import trading_calendar
@@ -16,6 +16,7 @@ from src.platform.scheduling import trading_calendar
 logger = logging.getLogger(__name__)
 
 _TERMINAL_SNAPSHOT_STATUSES = {"succeeded", "partial", "failed", "cancelled"}
+_ENRICHMENT_RETRY_DELAY_SECONDS = 3
 
 
 class LeftSideStrategyScheduler:
@@ -75,6 +76,38 @@ class LeftSideStrategyScheduler:
                 )
                 return
 
+            try:
+                enrichment = await asyncio.to_thread(score_data.enrich_snapshot_score_inputs, snapshot_id)
+                logger.info(
+                    "[左侧策略定时任务] 评分数据补齐完成: snapshot_id=%s candidates=%s earnings=%s trend=%s flow=%s retryable=%s exhausted=%s status=%s",
+                    snapshot_id,
+                    enrichment.get("candidate_count", 0),
+                    enrichment.get("earnings_available", 0),
+                    enrichment.get("trend_available", 0),
+                    enrichment.get("capital_flow_available", 0),
+                    enrichment.get("retryable_count", 0),
+                    enrichment.get("retry_exhausted_count", 0),
+                    enrichment.get("status", "unknown"),
+                )
+                if enrichment.get("retryable_count", 0):
+                    logger.info(
+                        "[左侧策略定时任务] 同快照存在可重试缺项，%s 秒后进行最后一次补齐: snapshot_id=%s retryable=%s",
+                        _ENRICHMENT_RETRY_DELAY_SECONDS,
+                        snapshot_id,
+                        enrichment.get("retryable_count", 0),
+                    )
+                    await asyncio.sleep(_ENRICHMENT_RETRY_DELAY_SECONDS)
+                    enrichment = await asyncio.to_thread(score_data.enrich_snapshot_score_inputs, snapshot_id)
+                    logger.info(
+                        "[左侧策略定时任务] 同快照重试完成: snapshot_id=%s retryable=%s exhausted=%s status=%s",
+                        snapshot_id,
+                        enrichment.get("retryable_count", 0),
+                        enrichment.get("retry_exhausted_count", 0),
+                        enrichment.get("status", "unknown"),
+                    )
+            except Exception:
+                logger.exception("[左侧策略定时任务] 评分数据补齐失败；继续生成带缺项的 AI 报告")
+
             report = await asyncio.to_thread(workflows.generate_ai_report, snapshot_id)
             logger.info(
                 "[左侧策略定时任务] AI 报告已提交: snapshot_id=%s report_id=%s status=%s",
@@ -86,6 +119,43 @@ class LeftSideStrategyScheduler:
             logger.exception("[左侧策略定时任务] 每日数据采集或 AI 分析失败")
         finally:
             self._running = False
+
+    async def _run_live_addition_monitor(self) -> None:
+        if not trading_calendar.is_trading_day("CN") or trading_calendar.market_status("CN") != "trading":
+            return
+
+        def monitor():
+            db = SessionLocal()
+            try:
+                return workflows.monitor_live_experiment_additions(db)
+            finally:
+                db.close()
+
+        try:
+            result = await asyncio.to_thread(monitor)
+            if not result.get("trades_created"):
+                return
+            logger.info(
+                "[左侧模拟盘中监控] 已按实时 PE 触发加仓: accounts=%s trades=%s quotes=%s",
+                len(result.get("accounts") or []),
+                result.get("trades_created", 0),
+                result.get("quotes_checked", 0),
+            )
+            from src.modules.strategy.left_side import notifications
+
+            db = SessionLocal()
+            try:
+                for account_result in result.get("accounts") or []:
+                    await notifications.send_live_addition_summary(
+                        db,
+                        str(account_result.get("account_id") or ""),
+                        str(account_result.get("owner_id") or ""),
+                        account_result.get("actions") or [],
+                    )
+            finally:
+                db.close()
+        except Exception:
+            logger.exception("[左侧模拟盘中监控] 运行失败")
 
     def start(self) -> None:
         self.scheduler.add_job(
@@ -100,11 +170,22 @@ class LeftSideStrategyScheduler:
             max_instances=1,
             misfire_grace_time=300,
         )
+        self.scheduler.add_job(
+            self._run_live_addition_monitor,
+            "interval",
+            seconds=60,
+            jitter=5,
+            id="left_side_simulation_live_pe_add_monitor",
+            name="左侧模拟实时 PE 加仓监控",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+        )
         self.scheduler.start()
         from src.platform.scheduling.scheduler_registry import register
 
         register("left_side_strategy", self.scheduler)
-        logger.info("左侧策略定时任务已启动（每天 08:00，A 股休市日跳过；使用应用时区）")
+        logger.info("左侧策略定时任务已启动（每天 08:00 刷新；A 股盘中每 60 秒监控实时 PE 加仓；使用应用时区）")
 
     def shutdown(self) -> None:
         try:

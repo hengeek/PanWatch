@@ -9,6 +9,7 @@ from src.platform.persistence.migrations import (
     _m147_left_side_snapshot_counters_and_pe_observation,
     _m149_left_side_pe_percentile,
     _m150_left_side_consensus,
+    _m161_left_side_score_data,
 )
 from src.platform.persistence.models import LeftSideCandidateReview, LeftSideRankingItem, LeftSideRankingSnapshot
 
@@ -174,5 +175,31 @@ def test_m149_adds_valuation_percentile_fields_idempotently():
             assert serialized["pe_percentile_passed"] == 0
             assert serialized["pe_percentile_missing"] == 0
             assert serialized["valuation_coverage"] == {}
+    finally:
+        engine.dispose()
+
+
+def test_m161_adds_snapshot_score_data_idempotently():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as db:
+            db.add(LeftSideRankingSnapshot(id="legacy-snapshot", status="partial", signal_date="2026-11-09"))
+            db.add(LeftSideRankingItem(
+                snapshot_id="legacy-snapshot", symbol="600000", name="legacy candidate",
+                signal_close=10, pe_ttm=12,
+            ))
+            db.commit()
+
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE left_side_ranking_items DROP COLUMN score_data"))
+            _m161_left_side_score_data(conn)
+            _m161_left_side_score_data(conn)
+
+        assert "score_data" in {column["name"] for column in inspect(engine).get_columns("left_side_ranking_items")}
+        with Session(engine) as db:
+            item = db.query(LeftSideRankingItem).filter_by(snapshot_id="legacy-snapshot").one()
+            assert item.symbol == "600000"
+            assert item.score_data == {}
     finally:
         engine.dispose()

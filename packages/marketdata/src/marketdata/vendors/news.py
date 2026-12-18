@@ -21,7 +21,7 @@ import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from marketdata.http import market_get, record_error
+from marketdata.http import market_get, market_post, record_error
 from marketdata.symbol import Symbol
 from marketdata.types import NewsArticle
 from marketdata.vendors.base import NewsVendor as _NewsVendorBase
@@ -430,3 +430,207 @@ def _parse_ann_item(item: dict, symbols: list[str]) -> NewsArticle | None:
         importance=importance,
         url=url,
     )
+
+
+# ---------------------------------------------------------------------------
+# szse(深交所官方公告备胎):深市(0/3 开头)走 szse.cn 官方 annList,沪市不覆盖
+# (沪市公告东财 np-anotice 与巨潮二选一,东财被封时沪市暂无独立备胎)。
+# 2026-12-17 实抓校准:POST /api/disc/announcement/annList,零鉴权,带 Referer。
+# 端点来源 github.com/hengeek/a-stock-data SKILL.md(announcements_backup)。
+# ---------------------------------------------------------------------------
+
+_SZSE_ANN_URL = "https://www.szse.cn/api/disc/announcement/annList"
+_SZSE_ANN_HOST = "www.szse.cn"
+_SZSE_ANN_HEADERS = {
+    "User-Agent": _UA,
+    "Content-Type": "application/json",
+    "Referer": "https://www.szse.cn/disclosure/listed/notice/index.html",
+}
+
+
+class SzseAnnNewsVendor(_NewsVendorBase):
+    """深交所官方公告(深市 0/3 开头)。零鉴权,东财公告被封时兜底。"""
+
+    name = "szse"
+    supports_markets = {"CN"}
+
+    def fetch(self, symbols: list[Symbol], config: dict) -> list[NewsArticle]:
+        sz_stocks = sorted({
+            s.code for s in symbols
+            if len(s.code) == 6 and s.code.isdigit() and s.code.startswith(("0", "3"))
+        })
+        if not sz_stocks:
+            return []
+
+        page_size = int((config or {}).get("page_size") or 50)
+        result: list[NewsArticle] = []
+        for code in sz_stocks:
+            body = {
+                "channelCode": ["listedNotice_disc"],
+                "pageSize": page_size,
+                "pageNum": 1,
+                "stock": [code],
+            }
+            data = market_post(
+                _SZSE_ANN_URL,
+                host_key=_SZSE_ANN_HOST,
+                json_body=body,
+                headers=_SZSE_ANN_HEADERS,
+                min_interval_s=0.3,
+                timeout=10,
+                retries=1,
+                parse="json",
+                log_label="深交所公告",
+                symbol=code,
+            )
+            announcements = (data or {}).get("data") if isinstance(data, dict) else None
+            if not isinstance(announcements, list):
+                continue
+            for item in announcements:
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("title") or "").strip()
+                if not title:
+                    continue
+                attach_path = str(item.get("attachPath") or "").strip()
+                publish_time = _parse_datetime_str(str(item.get("publishTime") or "")[:19])
+                external_id = attach_path or f"szse-{code}-{publish_time.strftime('%Y%m%d%H%M%S')}"
+                result.append(NewsArticle(
+                    source="szse",
+                    external_id=external_id,
+                    title=title,
+                    content="",
+                    publish_time=publish_time,
+                    symbols=[code],
+                    importance=_ann_importance(title, []),
+                    url=(f"https://disc.static.szse.cn/download{attach_path}" if attach_path
+                         else "https://www.szse.cn/disclosure/listed/notice/index.html"),
+                ))
+        return result
+
+
+# ---------------------------------------------------------------------------
+# cninfo(巨潮公告备胎):沪深北全市场公告,补东财公告(被封)与深交所(仅深市)的缺口。
+# 2026-12-18 实抓校准:orgId 需先拉官方映射表 szse_stock.json(6,273 只,模块级缓存;
+# orgId 并非统一 gssx0{code} 格式,如 601318→9900002221、920309→9900046762,硬编码会
+# 大量 601xxx 段查不到——照搬 a-stock-data SKILL #19 修复)。
+# ---------------------------------------------------------------------------
+
+_CNINFO_ORGID_URL = "http://www.cninfo.com.cn/new/data/szse_stock.json"
+_CNINFO_ANN_URL = "https://www.cninfo.com.cn/new/hisAnnouncement/query"
+_CNINFO_HOST = "www.cninfo.com.cn"
+_CNINFO_HEADERS = {
+    "User-Agent": _UA,
+    "Referer": "https://www.cninfo.com.cn/new/disclosure",
+    "Origin": "https://www.cninfo.com.cn",
+}
+
+_CNINFO_ORGID_MAP: dict[str, str] = {}
+_CNINFO_ORGID_LOADED = False
+
+
+def _cninfo_orgid(code: str, config: dict) -> str:
+    """查股票真实 orgId:官方映射表(进程级缓存)优先,查不到回退 config.orgid_map 或老格式。"""
+    global _CNINFO_ORGID_MAP, _CNINFO_ORGID_LOADED
+    if not _CNINFO_ORGID_LOADED:
+        payload = market_get(
+            _CNINFO_ORGID_URL, host_key=_CNINFO_HOST,
+            headers={"User-Agent": _UA},
+            timeout=15, retries=1, parse="json",
+            log_label="巨潮orgId映射", symbol=code,
+        )
+        if isinstance(payload, dict):
+            _CNINFO_ORGID_MAP = {
+                str(s.get("code") or ""): str(s.get("orgId") or "")
+                for s in payload.get("stockList") or []
+                if s.get("code") and s.get("orgId")
+            }
+        _CNINFO_ORGID_LOADED = True  # 失败也标记,避免每次探测都重拉(下次进程重启再试)
+    org = _CNINFO_ORGID_MAP.get(code) or str((config or {}).get("orgid_map", {}).get(code) or "")
+    if org:
+        return org
+    # 老格式 fallback(仅部分老股票适用):gs + sh/sz/bj + 0 + code
+    # 注意顺序:92/83/4/8(北交所)必须先于 9(B股 900x)/6/5(沪)判定,否则 920x 误判 sh
+    if len(code) == 6 and code.isdigit():
+        prefix = ("bj" if code.startswith(("92", "83", "87", "88", "4", "8"))
+                  else "sh" if code.startswith(("6", "9", "5")) else "sz")
+        return f"gs{prefix}0{code}"
+    return ""
+
+
+def _cninfo_ts_to_datetime(ts) -> datetime:
+    """巨潮 announcementTime 是 Unix 毫秒;解析失败回退 EPOCH(包内无 now(),对齐其他 vendor 容错)。"""
+    try:
+        return datetime.fromtimestamp(int(ts) / 1000, tz=timezone.utc)
+    except (TypeError, ValueError, OSError):
+        return _EPOCH
+
+
+class CninfoAnnNewsVendor(_NewsVendorBase):
+    """巨潮公告(沪深北全市场):东财公告与深交所公告之外的第三条路,补沪市缺口。"""
+
+    name = "cninfo"
+    supports_markets = {"CN"}
+
+    def fetch(self, symbols: list[Symbol], config: dict) -> list[NewsArticle]:
+        a_share = sorted({s.code for s in symbols if len(s.code) == 6 and s.code.isdigit()})
+        if not a_share:
+            return []
+        page_size = int((config or {}).get("page_size") or 50)
+        result: list[NewsArticle] = []
+        for code in a_share:
+            org_id = _cninfo_orgid(code, config)
+            if not org_id:
+                continue
+            form = {
+                "stock": f"{code},{org_id}",
+                "tabName": "fulltext",
+                "pageSize": str(page_size),
+                "pageNum": "1",
+                "column": "",
+                "category": "",
+                "plate": "",
+                "seDate": "",
+                "searchkey": "",
+                "secid": "",
+                "sortName": "",
+                "sortType": "",
+                "isHLtitle": "true",
+            }
+            data = market_post(
+                _CNINFO_ANN_URL,
+                host_key=_CNINFO_HOST,
+                form_body=form,
+                headers=_CNINFO_HEADERS,
+                min_interval_s=0.3,
+                timeout=15,
+                retries=1,
+                parse="json",
+                log_label="巨潮公告",
+                symbol=code,
+            )
+            announcements = (data or {}).get("announcements") if isinstance(data, dict) else None
+            if not isinstance(announcements, list):
+                continue
+            for item in announcements:
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("announcementTitle") or "").strip()
+                if not title:
+                    continue
+                announcement_id = str(item.get("announcementId") or "").strip()
+                publish_time = _cninfo_ts_to_datetime(item.get("announcementTime"))
+                external_id = announcement_id or f"cninfo-{code}-{publish_time.strftime('%Y%m%d%H%M%S')}"
+                result.append(NewsArticle(
+                    source="cninfo",
+                    external_id=external_id,
+                    title=title,
+                    content="",
+                    publish_time=publish_time,
+                    symbols=[code],
+                    importance=_ann_importance(title, []),
+                    url=(f"https://www.cninfo.com.cn/new/disclosure/detail?annoId={announcement_id}"
+                         if announcement_id
+                         else "https://www.cninfo.com.cn/new/disclosure"),
+                ))
+        return result

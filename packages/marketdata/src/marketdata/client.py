@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import date, datetime, timedelta
 
@@ -62,6 +63,20 @@ INDEX_TENCENT: dict[str, str] = {
     "DJI": "usDJI",         # 道琼斯
     "INX": "usINX",         # 标普500
 }
+
+# 公告类 vendor:发布频率低(常为交易日白天),news 聚合的 since 窗口统一放宽到 max(since_hours, 72)。
+_ANNOUNCEMENT_VENDORS = frozenset({"eastmoney", "szse"})
+
+# 标题归一化去重用的字符类:各家公告标题的标点/空格/前缀习惯不同
+# ("五粮液:第七届..." vs "五 粮 液：第七届..." vs "第七届..."),
+# 去掉标点空白后取前 N 个字符作近似键,同标的同键视为同一公告。
+_TITLE_NORM_STRIP_RE = re.compile(r"[\s：:，,、.。\-\—()（）\[\]【】\"'“”«»]")
+# 公告标题互为后缀判重的最短公共长度(归一化后字符数),防止"公告"这类短后缀误伤
+_TITLE_SUFFIX_MIN_LEN = 8
+
+
+def _normalize_trade_date(value) -> str:
+    return str(value or "").strip()[:10].replace("/", "-")
 
 
 class MarketData:
@@ -206,13 +221,38 @@ class MarketData:
             cache=TTLCache(default_ttl_sec=60.0), default_ttl=60.0,
         )
 
-    def klines(self, symbol: str, *, market: str, days: int = 120, min_count: int = 1) -> list:
+    def klines(
+        self,
+        symbol: str,
+        *,
+        market: str,
+        days: int = 120,
+        min_count: int = 1,
+        required_date: str | None = None,
+    ) -> list:
         """按 priority 主备取日K(不足则试下一个,全不足取最长)。返回 list[Bar]。
+        指定 required_date 时,在选源阶段剔除未覆盖该交易日的响应。
         不在包内缓存(cache_ttl_sec=0);宿主自行缓存。"""
         req = Request(symbols=(symbol,), market=market, timeframe="day", limit=days,
                       extra=(("days", days),))
-        resp = self._kline_engine.fetch(req, min_count=min_count, cache_ttl_sec=0)
-        return resp.data or []
+        expected = _normalize_trade_date(required_date)
+
+        def validate(data: list) -> str | None:
+            if expected and not any(_normalize_trade_date(getattr(bar, "date", "")) == expected for bar in data):
+                return f"missing required trading date {expected}"
+            return None
+
+        resp = self._kline_engine.fetch(
+            req,
+            min_count=min_count,
+            cache_ttl_sec=0,
+            validate=validate if expected else None,
+        )
+        data = resp.data or []
+        for bar in data:
+            if not getattr(bar, "source", ""):
+                bar.source = resp.vendor or ""
+        return data
 
     def quotes(self, symbols: list[str | Symbol], *, market: str | None = None) -> list[Quote]:
         """批量报价。symbols 可跨市场:未显式给 market 时按代码自动识别并分组。"""
@@ -260,12 +300,41 @@ class MarketData:
             return fetch_tencent_kline_raw(tsym, days)
         return []
 
-    def capital_flow(self, symbol: str, *, market: str = "CN") -> CapitalFlow | None:
+    def capital_flow(
+        self,
+        symbol: str,
+        *,
+        market: str = "CN",
+        required_date: str | None = None,
+    ) -> CapitalFlow | None:
         """单只股票资金流向。不在包内缓存(cache_ttl_sec=0);宿主自行缓存。"""
         req = Request(symbols=(symbol,), market=market)
-        resp = self._capital_flow_engine.fetch(req, cache_ttl_sec=0)
+
+        expected = _normalize_trade_date(required_date)
+
+        def validate(data: list) -> str | None:
+            if not data:
+                return "empty capital-flow response"
+            flow = data[0]
+            observed = _normalize_trade_date(getattr(flow, "date", ""))
+            if expected and observed != expected:
+                return f"capital-flow date {observed or 'missing'} does not match {expected}"
+            if expected and getattr(flow, "main_net_inflow", None) is None:
+                return "capital-flow core field main_net_inflow is missing"
+            return None
+
+        resp = self._capital_flow_engine.fetch(
+            req,
+            cache_ttl_sec=0,
+            validate=validate if expected else None,
+        )
         data = resp.data or []
-        return data[0] if data else None
+        if not data:
+            return None
+        result = data[0]
+        if not getattr(result, "source", ""):
+            result.source = resp.vendor or ""
+        return result
 
     def events(self, symbols: list[str], *, market: str = "CN", since_days: int = 7) -> list[EventItem]:
         """结构化事件(东财公告)。批量 symbols。不在包内缓存(cache_ttl_sec=0);宿主自行缓存。"""
@@ -361,7 +430,7 @@ class MarketData:
             if vendor.supports_markets and market not in vendor.supports_markets:
                 continue
 
-            window = max(since_hours, 72) if src.vendor == "eastmoney" else since_hours
+            window = max(since_hours, 72) if src.vendor in _ANNOUNCEMENT_VENDORS else since_hours
             call_config = {**(src.config or {}), "symbol_names": names or {}, "since_hours": window}
 
             t0 = time.monotonic()
@@ -384,18 +453,38 @@ class MarketData:
             all_articles.extend(articles)
 
         seen: set[str] = set()
+        # sym_key -> 已保留公告的归一化标题列表(用于互为后缀判重)
+        seen_titles: dict[tuple[str, ...], list[str]] = {}
         deduped: list[NewsArticle] = []
         for a in all_articles:
             if a.external_id in seen:
                 continue
             seen.add(a.external_id)
+            # 标题归一化去重:同标的 + 归一化标题相同视为同一公告/新闻,保留优先级更高的
+            # 源(all_articles 按源优先级序 append)。个股新闻标题常带时效前缀(日期/时间),
+            # 只对公告类源做标题去重,避免误杀不同天的快讯。
+            # 公司名前缀各家习惯不同(巨潮无前缀、东财/深交所带"公司名:"),
+            # 因此用互为后缀匹配而非精确键;"第七届…公告"是"五粮液第七届…公告"的后缀。
+            if a.source in _ANNOUNCEMENT_VENDORS | {"cninfo"}:
+                norm_title = _TITLE_NORM_STRIP_RE.sub("", a.title or "")
+                sym_key = tuple(sorted(a.symbols))
+                if norm_title and sym_key:
+                    kept = seen_titles.setdefault(sym_key, [])
+                    # 后缀匹配门槛:过短的公共后缀(如"公告")易误伤不同公告
+                    if any(
+                        nt.endswith(norm_title) or norm_title.endswith(nt)
+                        for nt in kept
+                        if min(len(nt), len(norm_title)) >= _TITLE_SUFFIX_MIN_LEN
+                    ):
+                        continue
+                    kept.append(norm_title)
             deduped.append(a)
 
         deduped.sort(key=lambda a: a.publish_time, reverse=True)
 
         if now is not None:
             def _keep(a: NewsArticle) -> bool:
-                w = max(since_hours, 72) if a.source == "eastmoney" else since_hours
+                w = max(since_hours, 72) if a.source in _ANNOUNCEMENT_VENDORS else since_hours
                 return a.publish_time >= now - timedelta(hours=w)
             deduped = [a for a in deduped if _keep(a)]
 
@@ -625,8 +714,13 @@ class MarketData:
         resp = self._dragon_tiger_engine.fetch(req)
         return resp.data or []
 
-    def margin(self, symbols: list[str | Symbol], *, market: str | None = None) -> list[MarginItem]:
-        """批量融资融券(按 symbol,取每只最新一条快照)。照 fundamentals() 分组范式。"""
+    def margin(self, symbols: list[str | Symbol], *, market: str | None = None,
+               date: str | None = None) -> list[MarginItem]:
+        """批量融资融券(按 symbol,取每只最新一条快照)。照 fundamentals() 分组范式。
+
+        date(YYYY-MM-DD):指定交易日;官方源(official_margin)按日精确查询,必须传;
+        东财源取最新一条,忽略该参数。不传时东财正常、官方源返回空(包内不猜"今天")。
+        """
         groups: dict[str, list[Symbol]] = {}
         for raw in symbols:
             sym = raw if isinstance(raw, Symbol) else Symbol.parse(raw, market)
@@ -634,7 +728,8 @@ class MarketData:
 
         out: list[MarginItem] = []
         for mkt, syms in groups.items():
-            req = Request(symbols=tuple(s.code for s in syms), market=mkt)
+            req = Request(symbols=tuple(s.code for s in syms), market=mkt,
+                          extra=(("date", date),) if date else ())
             resp = self._margin_engine.fetch(req)
             if resp.ok and resp.data:
                 out.extend(resp.data)

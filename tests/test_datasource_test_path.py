@@ -109,13 +109,22 @@ class TestKlineSourceTestPath(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(DEFAULT_TEST_SYMBOLS, ("600519", "601127", "00700", "00386", "AAPL", "NVDA"))
 
     def test_all_symbol_based_seed_tests_use_balanced_defaults(self):
-        """通用源用三市场默认样本；只支持北交所的备用源使用其覆盖代码。"""
+        """通用源用三市场默认样本；覆盖面受限的备用源使用其覆盖代码。"""
         from server import DATA_SOURCE_SEEDS
         from src.modules.market.data_collector import DEFAULT_TEST_SYMBOLS
 
         for seed in DATA_SOURCE_SEEDS:
             if seed["test_symbols"]:
                 if seed["type"] == "kline" and seed["provider"] == "ths":
+                    self.assertEqual(seed["test_symbols"], ["920001"], seed["name"])
+                    continue
+                if seed["type"] == "news" and seed["provider"] == "szse":
+                    self.assertEqual(seed["test_symbols"], ["000858"], seed["name"])
+                    continue
+                if seed["type"] == "margin" and seed["provider"] == "official_margin":
+                    self.assertEqual(seed["test_symbols"], ["600519", "000858"], seed["name"])
+                    continue
+                if seed["type"] == "security_status" and seed["provider"] == "exchange_status":
                     self.assertEqual(seed["test_symbols"], ["920001"], seed["name"])
                     continue
                 self.assertEqual(seed["test_symbols"], list(DEFAULT_TEST_SYMBOLS), seed["name"])

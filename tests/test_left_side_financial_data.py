@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from src.modules.strategy.left_side import financial_data
+from src.modules.strategy.left_side import financial_data, workflows
 
 
 def _rows(periods, fields, notices=None):
@@ -132,6 +132,93 @@ def test_prefill_excludes_reports_announced_after_snapshot_signal_date():
     assert values["consolidated_ttm_net_profit"] == 29
     assert values["operating_cash_flow_ttm"] == 32
     assert result["signal_date"] == "2026-09-01"
+
+
+def test_bank_sector_metrics_are_automatically_prefilled_for_the_same_published_period(monkeypatch):
+    financial_data._PEER_CACHE.clear()
+    monkeypatch.setattr(financial_data, "_sw_industry_map", lambda as_of: {})
+
+    class _BankAKShare(_FakeAKShare):
+        def __init__(self):
+            super().__init__()
+            self.peer_tables["20260930"][1][0]["所处行业"] = "银行"
+
+        def stock_financial_analysis_indicator_em(self, *, symbol, indicator):
+            assert symbol == "600519.SH"
+            assert indicator == "按报告期"
+            return [{
+                "REPORT_DATE": "2026-09-30", "NOTICE_DATE": "2026-10-31",
+                "ROEJQ": 10.0, "BLDKBBL": 1.2, "LOAN_PROVISION_RATIO": 200.0,
+                "NEWCAPITALADER": 14.0, "HXYJBCZL": 10.0,
+            }]
+
+    result = financial_data.fetch_financial_prefill(
+        "600519", "2026-11-10", akshare_module=_BankAKShare(), baostock_module=False,
+    )
+    values = result["financial_data"]
+    sector = values["sector_financials"]
+    assert sector["status"] == "available"
+    assert sector["report_period"] == values["report_period"] == "2026-09-30"
+    assert sector["announcement_at"] == values["announcement_at"] == "2026-10-31"
+    assert sector["metrics"] == {
+        "roe_pct": 10.0,
+        "npl_ratio_pct": 1.2,
+        "provision_coverage_pct": 200.0,
+        "capital_adequacy_ratio_pct": 14.0,
+        "core_tier1_capital_ratio_pct": 10.0,
+    }
+    score, status, missing = workflows.provisional_quality_score(values, "2026-11-10")
+    assert score is not None
+    assert status == "single_source_estimate"
+    assert len(missing) == 1
+
+
+def test_broker_metrics_require_same_period_and_not_later_publication():
+    period = financial_data._date("2026-09-30")
+    as_of = financial_data._date("2026-11-10")
+    announcement = financial_data._date("2026-10-31")
+    assert period is not None and as_of is not None and announcement is not None
+    fake = SimpleNamespace(stock_financial_analysis_indicator_em=lambda **kwargs: [{
+        "REPORT_DATE": "2026-09-30", "NOTICE_DATE": "2026-11-11",
+        "ROEJQ": 9.0, "RISK_COVERAGE": 250.0, "CAPITAL_LEVERAGE_RATIO": 16.0,
+        "LIQUIDITY_COVERAGE_RATIO": 180.0, "NET_FUNDING_RATIO": 130.0,
+    }])
+
+    result = financial_data._sector_financial_prefill(fake, "600030", "broker", period, announcement, as_of)
+    assert result["status"] == "unavailable"
+    assert result["metrics"] == {}
+    assert "risk_coverage_ratio_pct" in result["missing_fields"]
+
+    fake.stock_financial_analysis_indicator_em = lambda **kwargs: [{
+        "REPORT_DATE": "2026-09-30", "NOTICE_DATE": "2026-10-31",
+        "ROEJQ": 9.0, "RISK_COVERAGE": 250.0, "CAPITAL_LEVERAGE_RATIO": 16.0,
+        "LIQUIDITY_COVERAGE_RATIO": 180.0, "NET_FUNDING_RATIO": 130.0,
+    }]
+    current = financial_data._sector_financial_prefill(fake, "600030", "broker", period, announcement, as_of)
+    assert current["status"] == "available"
+    assert current["metrics"] == {
+        "roe_pct": 9.0,
+        "risk_coverage_ratio_pct": 250.0,
+        "capital_leverage_ratio_pct": 16.0,
+        "liquidity_coverage_ratio_pct": 180.0,
+        "net_stable_funding_ratio_pct": 130.0,
+    }
+
+
+def test_bank_ambiguous_low_loan_provision_ratio_is_not_scored_as_coverage():
+    period = financial_data._date("2026-09-30")
+    as_of = financial_data._date("2026-11-10")
+    announcement = financial_data._date("2026-10-31")
+    assert period is not None and as_of is not None and announcement is not None
+    fake = SimpleNamespace(stock_financial_analysis_indicator_em=lambda **kwargs: [{
+        "REPORT_DATE": "2026-09-30", "NOTICE_DATE": "2026-10-31",
+        "ROEJQ": 10.0, "BLDKBBL": 1.2, "LOAN_PROVISION_RATIO": 3.2,
+        "NEWCAPITALADER": 14.0, "HXYJBCZL": 10.0,
+    }])
+
+    result = financial_data._sector_financial_prefill(fake, "600036", "bank", period, announcement, as_of)
+    assert "provision_coverage_pct" not in result["metrics"]
+    assert "provision_coverage_pct" in result["missing_fields"]
 
 
 def test_peer_metrics_ignore_st_names_and_financial_sector_names():

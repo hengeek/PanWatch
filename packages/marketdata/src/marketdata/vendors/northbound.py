@@ -65,9 +65,13 @@ def _sgt_valid(value) -> float | None:
 def _unwrap_payload(resp) -> dict:
     """防御性剥离外层包裹:hexin 响应可能是 {"data": {...}} 或再套一层
     {"data": {"data": {...}}}——具体结构待实抓校准,逐层 .get() 兜底,拿不到就 {}。
+    2026-12-17 实抓校准:当前真实响应是顶层 {"time": [...], "hgt": [...], "sgt": [...]},
+    无 data 包裹层,顶层含 hgt/sgt 时直接返回。
     """
     if not isinstance(resp, dict):
         return {}
+    if "hgt" in resp or "sgt" in resp:
+        return resp
     layer = resp.get("data")
     if not isinstance(layer, dict):
         return {}
@@ -77,13 +81,20 @@ def _unwrap_payload(resp) -> dict:
     return layer
 
 
-def _last_point(series) -> tuple[object, object]:
-    """从分钟序列取末值(当日最新累计净买入)。序列元素可能是 [time, value] 或
-    {"time":.., "value":..}(键名待实抓校准,防御多种常见键名)。取不到返回 (None, None)。
+def _last_point(series, times=None) -> tuple[object, object]:
+    """从分钟序列取末值(当日最新累计净买入)。2026-12-17 实抓校准:当前真实响应中
+    hgt/sgt 是纯数值数组,时间在顶层平行的 time 数组里;同时兼容历史/防御结构
+    [time, value] 对或 {"time":.., "value":..} dict。取不到返回 (None, None)。
     """
     if not isinstance(series, (list, tuple)) or not series:
         return None, None
     last = series[-1]
+    if isinstance(last, (int, float)) and not isinstance(last, bool):
+        # 纯数值序列:时间取平行 time 数组同下标
+        t = None
+        if isinstance(times, (list, tuple)) and len(times) >= len(series):
+            t = times[len(series) - 1]
+        return t, last
     if isinstance(last, (list, tuple)) and len(last) >= 2:
         return last[0], last[1]
     if isinstance(last, dict):
@@ -116,8 +127,8 @@ class HexinNorthboundVendor(_NorthboundVendorBase):
         if not payload:
             return []
 
-        hgt_time, hgt_raw = _last_point(payload.get("hgt"))
-        sgt_time, sgt_raw = _last_point(payload.get("sgt"))
+        hgt_time, hgt_raw = _last_point(payload.get("hgt"), times=payload.get("time"))
+        sgt_time, sgt_raw = _last_point(payload.get("sgt"), times=payload.get("time"))
         hgt_net = _to_float(hgt_raw)
         sgt_net = _sgt_valid(sgt_raw)
         if hgt_net is None and sgt_net is None:

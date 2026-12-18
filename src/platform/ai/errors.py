@@ -87,6 +87,12 @@ _ERRORS: dict[str, AIErrorDescriptor] = {
         status_code=504,
         retryable=True,
     ),
+    "ai_request_cancelled": AIErrorDescriptor(
+        code="ai_request_cancelled",
+        message="AI 服务取消了本次请求，未生成结果；请稍后重试或切换模型。",
+        status_code=502,
+        retryable=True,
+    ),
     "ai_connection_failed": AIErrorDescriptor(
         code="ai_connection_failed",
         message="无法连接 AI 服务，请检查服务地址、代理和网络后重试。",
@@ -149,6 +155,8 @@ def classify_ai_service_error(error: BaseException) -> AIErrorDescriptor:
     text = " ".join((str(error), body, provider_code)).lower()
     status = getattr(error, "status_code", None)
 
+    if status == 499 or _matches(text, "agent canceled the request", "request was cancelled", "request was canceled"):
+        return _ERRORS["ai_request_cancelled"]
     if _matches(
         text,
         "insufficient_quota",
@@ -271,8 +279,19 @@ def diagnostic_ai_error_message(error: BaseException) -> str:
     gateway failures, but must not expose headers, keys, prompts or a full
     exception traceback.
     """
-    descriptor = classify_ai_service_error(error)
-    body = getattr(error, "body", None)
+    # Gateways wrap exhausted candidate chains. Unwrap generic errors so the
+    # user sees the actionable provider failure instead of only "all candidates failed".
+    diagnostic_error = error
+    seen: set[int] = set()
+    while id(diagnostic_error) not in seen:
+        seen.add(id(diagnostic_error))
+        cause = diagnostic_error.__cause__ or diagnostic_error.__context__
+        if not cause or classify_ai_service_error(diagnostic_error).code != "ai_service_failed":
+            break
+        diagnostic_error = cause
+
+    descriptor = classify_ai_service_error(diagnostic_error)
+    body = getattr(diagnostic_error, "body", None)
     nested = body.get("error") if isinstance(body, dict) else None
     if not isinstance(nested, dict):
         nested = {}
@@ -280,7 +299,7 @@ def diagnostic_ai_error_message(error: BaseException) -> str:
     provider_code = (
         nested.get("code")
         or (body.get("code") if isinstance(body, dict) else None)
-        or getattr(error, "code", None)
+        or getattr(diagnostic_error, "code", None)
     )
     provider_message = nested.get("message") or (
         body.get("message") if isinstance(body, dict) else None
@@ -288,9 +307,9 @@ def diagnostic_ai_error_message(error: BaseException) -> str:
     if not provider_message and isinstance(body, dict) and isinstance(body.get("error"), str):
         provider_message = body["error"]
     if not provider_message and not isinstance(body, dict):
-        provider_message = getattr(error, "message", None) or str(error)
+        provider_message = getattr(diagnostic_error, "message", None) or str(diagnostic_error)
 
-    status = getattr(error, "status_code", None)
+    status = getattr(diagnostic_error, "status_code", None)
     parts: list[str] = []
     if isinstance(status, int):
         parts.append(f"HTTP {status}")

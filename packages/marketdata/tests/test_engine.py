@@ -50,6 +50,33 @@ def test_failover_empty_then_raise_then_ok():
     assert r.ok and r.vendor == "c"
 
 
+def test_response_validation_rejects_stale_source_before_failing_over():
+    class DatedVendor:
+        supports_markets: set = set()
+
+        def __init__(self, date):
+            self.date = date
+
+        def fetch(self, symbols, config):
+            return [{"date": self.date, "symbol": symbols[0].code}]
+
+    metrics = InMemoryMetricsSink()
+    e = _engine(
+        {"primary": DatedVendor("2026-12-15"), "backup": DatedVendor("2026-12-16")},
+        [SourceConfig(vendor="primary", priority=1), SourceConfig(vendor="backup", priority=2)],
+        metrics=metrics,
+    )
+    r = e.fetch(
+        _req(),
+        validate=lambda rows: None if rows[0]["date"] == "2026-12-16" else "signal-date mismatch",
+    )
+    assert r.ok and r.vendor == "backup"
+    assert r.data[0]["date"] == "2026-12-16"
+    assert r.attempted_vendors == ["primary", "backup"]
+    assert metrics.snapshot()["primary"]["success_rate"] == 0.0
+    assert "rejected: signal-date mismatch" in metrics.snapshot()["primary"]["last_error"]
+
+
 def test_all_fail_returns_not_ok():
     e = _engine({"a": FakeVendor("a", "empty")}, [SourceConfig(vendor="a", priority=1)])
     assert e.fetch(_req()).ok is False

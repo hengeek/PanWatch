@@ -342,6 +342,7 @@ const appendQuery = (q: URLSearchParams, key: string, value: unknown) => {
 export const recommendationsApi = {
   listEntryCandidates: (params?: {
     market?: string
+    markets?: Array<'CN' | 'HK' | 'US'>
     status?: 'active' | 'inactive' | 'all'
     min_score?: number
     limit?: number
@@ -354,6 +355,7 @@ export const recommendationsApi = {
   }) => {
     const q = new URLSearchParams()
     if (params?.market) q.set('market', params.market)
+    params?.markets?.forEach((market) => q.append('markets', market))
     if (params?.status) q.set('status', params.status)
     if (typeof params?.min_score === 'number') q.set('min_score', String(params.min_score))
     if (typeof params?.limit === 'number') q.set('limit', String(params.limit))
@@ -397,6 +399,7 @@ export const recommendationsApi = {
 
   listStrategySignals: (params?: {
     market?: string
+    markets?: Array<'CN' | 'HK' | 'US'>
     status?: 'active' | 'inactive' | 'all'
     min_score?: number
     limit?: number
@@ -412,6 +415,7 @@ export const recommendationsApi = {
   }) => {
     const q = new URLSearchParams()
     appendQuery(q, 'market', params?.market)
+    params?.markets?.forEach((market) => q.append('markets', market))
     appendQuery(q, 'status', params?.status)
     appendQuery(q, 'min_score', params?.min_score)
     appendQuery(q, 'limit', params?.limit)
@@ -464,6 +468,8 @@ export const recommendationsApi = {
   refreshStrategySignals: (params?: {
     rebuild_candidates?: boolean
     snapshot_date?: string
+    market?: 'CN' | 'HK' | 'US'
+    markets?: Array<'CN' | 'HK' | 'US'>
     max_inputs?: number
     market_scan_limit?: number
     max_kline_symbols?: number
@@ -473,6 +479,8 @@ export const recommendationsApi = {
     const q = new URLSearchParams()
     appendQuery(q, 'rebuild_candidates', params?.rebuild_candidates ?? true)
     appendQuery(q, 'snapshot_date', params?.snapshot_date)
+    appendQuery(q, 'market', params?.market)
+    params?.markets?.forEach((market) => q.append('markets', market))
     appendQuery(q, 'max_inputs', params?.max_inputs)
     appendQuery(q, 'market_scan_limit', params?.market_scan_limit)
     appendQuery(q, 'max_kline_symbols', params?.max_kline_symbols)

@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, RefreshCw, Share2, Sparkles } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronUp, LineChart, RefreshCw, Share2, Sparkles } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
+  dashboardApi,
   recommendationsApi,
   stocksApi,
+  type DashboardQuoteRequestItem,
+  type DashboardQuoteResponse,
+  type StockItem,
   type EntryCandidateItem,
   type StrategyCatalogItem,
   type StrategySignalItem,
@@ -15,10 +19,25 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useLocalStorage } from '@/lib/utils'
 import FactorWeightsPanel from '@/components/FactorWeightsPanel'
 import SignalScoreShareCard from '@/components/SignalScoreShareCard'
+import { marketSignTextClass } from '@/lib/market-colors'
 
 type SourceFilter = 'all' | 'market_scan' | 'watchlist' | 'mixed'
 type HoldingFilter = 'all' | 'held' | 'unheld'
 type RiskFilter = 'all' | 'low' | 'medium' | 'high'
+type OpportunityMarket = 'CN' | 'HK' | 'US'
+type MarketSelection = OpportunityMarket[] | OpportunityMarket | 'ALL'
+
+const OPPORTUNITY_MARKETS: OpportunityMarket[] = ['CN', 'HK', 'US']
+const OPPORTUNITY_TABLE_GRID_COLUMNS = 'xl:grid-cols-[minmax(125px,1.05fr)_minmax(165px,1.35fr)_minmax(125px,1fr)_minmax(70px,.55fr)_minmax(70px,.55fr)_minmax(140px,1fr)_minmax(125px,1fr)_minmax(60px,.45fr)]'
+
+const normalizeMarketSelection = (value: MarketSelection): OpportunityMarket[] => {
+  if (value === 'ALL') return [...OPPORTUNITY_MARKETS]
+  if (Array.isArray(value)) {
+    const selected = OPPORTUNITY_MARKETS.filter((market) => value.includes(market))
+    return selected.length > 0 ? selected : [...OPPORTUNITY_MARKETS]
+  }
+  return OPPORTUNITY_MARKETS.includes(value) ? [value] : [...OPPORTUNITY_MARKETS]
+}
 
 type GroupedSignal = {
   key: string
@@ -45,6 +64,20 @@ const formatPlanPrice = (value: number | null | undefined) => {
   return Number(value).toFixed(fixed).replace(/\.?0+$/, '')
 }
 
+const formatWatchPrice = (value: number, market: string, assetType?: StockItem['asset_type']) => {
+  const currency = market === 'CN' ? '¥' : market === 'HK' ? 'HK$' : '$'
+  const digits = assetType === 'etf' && market !== 'US' ? 3 : 2
+  return `${currency}${value.toFixed(digits)}`
+}
+
+const watchPerformance = (stock: StockItem | undefined, quote: DashboardQuoteResponse | undefined) => {
+  const baseline = stock?.watch_price
+  const current = quote?.current_price
+  if (baseline == null || current == null || !Number.isFinite(baseline) || !Number.isFinite(current) || baseline <= 0 || current <= 0) return null
+  const amount = current - baseline
+  return { amount, percent: amount / baseline * 100 }
+}
+
 const toNumberOrNull = (value: unknown): number | null => {
   if (typeof value === 'number' && Number.isFinite(value)) return value
   if (typeof value === 'string' && value.trim() !== '') {
@@ -53,10 +86,6 @@ const toNumberOrNull = (value: unknown): number | null => {
   }
   return null
 }
-
-const sleep = (ms: number) => new Promise<void>((resolve) => {
-  window.setTimeout(resolve, ms)
-})
 
 const formatMetric = (value: unknown, digits = 1) => {
   const n = toNumberOrNull(value)
@@ -71,21 +100,6 @@ const DEFAULT_FILTERS = {
   strategy: 'all',
   risk: 'all' as const,
   minScore: '70',
-}
-
-const toneClass = (item: StrategySignalItem) => {
-  const action = (item.action || '').toLowerCase()
-  const score = Number(item.rank_score || item.score || 0)
-  if (action === 'buy') {
-    return 'border-market-up/35 bg-market-up/10'
-  }
-  if (action === 'add') {
-    return 'border-market-up/35 bg-market-up/10'
-  }
-  if (score >= 85) {
-    return 'border-primary/35 bg-[linear-gradient(140deg,hsl(var(--primary)/0.12),hsl(var(--card)/0.96),hsl(var(--card)/0.98))]'
-  }
-  return 'border-border/60 bg-card'
 }
 
 const actionBadgeClass = (action?: string) => {
@@ -207,20 +221,32 @@ const regimeToneClass = (regime?: string) => {
   return 'bg-amber-500/12 text-amber-300 border border-amber-500/25'
 }
 
-export default function OpportunitiesPage() {
+export default function OpportunitiesPage({ active = true }: { active?: boolean }) {
+  const activeRef = useRef(active)
+  activeRef.current = active
   const navigate = useNavigate()
   const location = useLocation()
   const { t } = useTranslation('configuration')
   const oppT = t as unknown as (key: string, options?: Record<string, unknown>) => string
   const [loading, setLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const [monitoringRefresh, setMonitoringRefresh] = useState(false)
   const [error, setError] = useState('')
   const [items, setItems] = useState<StrategySignalItem[]>([])
   const [stats, setStats] = useState<StrategyStatsResponse | null>(null)
   const [strategyCatalog, setStrategyCatalog] = useState<StrategyCatalogItem[]>([])
   const [watchlist, setWatchlist] = useState<Set<string>>(new Set())
+  const [watchlistStocks, setWatchlistStocks] = useState<Map<string, StockItem>>(new Map())
+  const [opportunityQuotes, setOpportunityQuotes] = useState<Map<string, DashboardQuoteResponse>>(new Map())
+  const [expandedSignalKey, setExpandedSignalKey] = useState<string | null>(null)
+  const [watchReturnSort, setWatchReturnSort] = useState<'default' | 'ascending' | 'descending'>('default')
+  const cycleWatchReturnSort = () => setWatchReturnSort(current => current === 'default' ? 'ascending' : current === 'ascending' ? 'descending' : 'default')
+  const watchReturnSortLabelKey = watchReturnSort === 'default'
+    ? 'opportunities.watchReturnSortDefault'
+    : watchReturnSort === 'ascending' ? 'opportunities.watchReturnSortAscending' : 'opportunities.watchReturnSortDescending'
 
-  const [market, setMarket] = useLocalStorage<'ALL' | 'CN' | 'HK' | 'US'>('panwatch_opportunities_market_v3', DEFAULT_FILTERS.market)
+  const [storedMarketSelection, setStoredMarketSelection] = useLocalStorage<MarketSelection>('panwatch_opportunities_market_v3', DEFAULT_FILTERS.market)
+  const markets = useMemo(() => normalizeMarketSelection(storedMarketSelection), [storedMarketSelection])
   const [source, setSource] = useLocalStorage<SourceFilter>('panwatch_opportunities_source_v3', DEFAULT_FILTERS.source)
   const [holding, setHolding] = useLocalStorage<HoldingFilter>('panwatch_opportunities_holding_v3', DEFAULT_FILTERS.holding)
   const [strategy, setStrategy] = useLocalStorage('panwatch_opportunities_strategy_v3', DEFAULT_FILTERS.strategy)
@@ -230,6 +256,18 @@ export default function OpportunitiesPage() {
 
   // 个股 AI 评分分享卡:当前分享的信号
   const [shareSignal, setShareSignal] = useState<StrategySignalItem | null>(null)
+
+  const toggleMarket = useCallback((target: OpportunityMarket) => {
+    setStoredMarketSelection((current) => {
+      const selected = normalizeMarketSelection(current)
+      if (selected.includes(target)) {
+        if (selected.length === 1) return current
+        return selected.filter((market) => market !== target)
+      }
+      const next = OPPORTUNITY_MARKETS.filter((market) => selected.includes(market) || market === target)
+      return next.length === OPPORTUNITY_MARKETS.length ? 'ALL' : next
+    })
+  }, [setStoredMarketSelection])
 
   const openSignalDetail = useCallback((item: StrategySignalItem) => {
     const query = new URLSearchParams({ signal: String(item.id), snapshot: item.snapshot_date })
@@ -245,8 +283,10 @@ export default function OpportunitiesPage() {
       const rows = await stocksApi.list()
       const set = new Set<string>((rows || []).map((s) => `${s.market}:${s.symbol}`))
       setWatchlist(set)
+      setWatchlistStocks(new Map<string, StockItem>((rows || []).map((stock) => [`${stock.market}:${stock.symbol}`, stock])))
     } catch {
       setWatchlist(new Set())
+      setWatchlistStocks(new Map())
     }
   }, [])
 
@@ -271,12 +311,13 @@ export default function OpportunitiesPage() {
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
+    let usedTimeoutFallback = false
     try {
       const req = {
         status: 'active' as const,
         source_pool: source,
         holding,
-        market: market === 'ALL' ? '' : market,
+        markets,
         strategy_code: strategy === 'all' ? '' : strategy,
         risk_level: risk,
         min_score: Number(minScore) || 0,
@@ -302,7 +343,7 @@ export default function OpportunitiesPage() {
           const secondMsg = secondErr instanceof Error ? secondErr.message : ''
           if (!/(timeout|timed out)/i.test(secondMsg)) throw secondErr
           const fallback = await recommendationsApi.listEntryCandidates({
-            market: req.market,
+            markets: req.markets,
             status: 'active',
             min_score: req.min_score,
             limit: req.limit,
@@ -311,6 +352,7 @@ export default function OpportunitiesPage() {
             holding: req.holding,
             timeoutMs: 90000,
           })
+          usedTimeoutFallback = true
           data = {
             snapshot_date: fallback.snapshot_date || '',
             count: fallback.count || 0,
@@ -319,16 +361,9 @@ export default function OpportunitiesPage() {
           setError(oppT('opportunities.errors.timeout'))
         }
       }
-      if ((!data.items || data.items.length === 0) && market !== 'ALL') {
-        const fallback = await recommendationsApi.listStrategySignals({
-          ...req,
-          market: '',
-          timeoutMs: 45000,
-        })
-        if (fallback.items && fallback.items.length > 0) {
-          setError(oppT('opportunities.errors.noMarket', { market: oppT(`opportunities.markets.${market}`) }))
-          data = fallback
-        }
+      if ((!data.items || data.items.length === 0) && markets.length < OPPORTUNITY_MARKETS.length && !usedTimeoutFallback) {
+        const marketLabel = markets.map((selectedMarket) => oppT(`opportunities.markets.${selectedMarket}`)).join(' / ')
+        setError(oppT('opportunities.errors.noMarket', { market: marketLabel }))
       }
       setItems(data.items || [])
       setSnapshotDate(data.snapshot_date || '')
@@ -341,37 +376,76 @@ export default function OpportunitiesPage() {
     } finally {
       setLoading(false)
     }
-  }, [holding, market, minScore, risk, source, strategy])
+  }, [holding, markets, minScore, risk, source, strategy])
 
   useEffect(() => {
+    if (!active) return
     load()
     loadStats()
     loadCatalog()
     loadWatchlist()
-  }, [load, loadCatalog, loadStats, loadWatchlist])
+  }, [active, load, loadCatalog, loadStats, loadWatchlist])
 
-  const pollRefreshCompletion = useCallback(async () => {
-    const maxPolls = 20
-    for (let i = 0; i < maxPolls; i += 1) {
+  useEffect(() => {
+    if (!active) return
+    const requested = new Map<string, DashboardQuoteRequestItem>()
+    for (const item of items) {
+      const key = `${item.stock_market || 'CN'}:${item.stock_symbol}`
+      requested.set(key, { market: item.stock_market || 'CN', symbol: item.stock_symbol })
+    }
+    if (requested.size === 0) {
+      setOpportunityQuotes(new Map())
+      return
+    }
+
+    let requestActive = true
+    dashboardApi.batchQuotes(Array.from(requested.values()))
+      .then((quotes) => {
+        if (requestActive) setOpportunityQuotes(new Map<string, DashboardQuoteResponse>((quotes || []).map((quote) => [`${quote.market}:${quote.symbol}`, quote])))
+      })
+      .catch(() => {
+        if (requestActive) setOpportunityQuotes(new Map())
+      })
+    return () => { requestActive = false }
+  }, [active, items])
+
+  useEffect(() => {
+    if (!active || !monitoringRefresh) return
+    let cancelled = false
+    let timer = 0
+    let polls = 0
+
+    const checkRefresh = async () => {
       try {
         const state = await recommendationsApi.getStrategyRefreshStatus()
+        if (cancelled) return
         if (!state.running) {
-          if (state.last_error) {
-            setError(oppT('opportunities.errors.refreshBackground', { message: state.last_error }))
-          } else {
-            setError('')
-          }
+          setError(state.last_error ? oppT('opportunities.errors.refreshBackground', { message: state.last_error }) : '')
+          setMonitoringRefresh(false)
           await Promise.all([load(), loadStats()])
           return
         }
       } catch {
-        // Ignore transient polling error and continue.
+        // Ignore transient polling errors and retry while this view is active.
       }
-      await sleep(3000)
+      if (cancelled) return
+      polls += 1
+      if (polls >= 20) {
+        await Promise.all([load(), loadStats()])
+        if (cancelled) return
+        setMonitoringRefresh(false)
+        setError(previous => previous || oppT('opportunities.errors.stillRunning'))
+        return
+      }
+      timer = window.setTimeout(() => { void checkRefresh() }, 3000)
     }
-    await Promise.all([load(), loadStats()])
-    setError((prev) => prev || oppT('opportunities.errors.stillRunning'))
-  }, [load, loadStats])
+
+    void checkRefresh()
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [active, load, loadStats, monitoringRefresh, oppT])
 
   const handleRefresh = async () => {
     setRefreshing(true)
@@ -379,6 +453,7 @@ export default function OpportunitiesPage() {
     try {
       const resp = await recommendationsApi.refreshStrategySignals({
         rebuild_candidates: true,
+        markets,
         max_inputs: 500,
         market_scan_limit: 80,
         max_kline_symbols: 60,
@@ -387,15 +462,16 @@ export default function OpportunitiesPage() {
       })
       if (resp.queued) {
         setError(resp.accepted ? oppT('opportunities.errors.submitted') : oppT('opportunities.errors.running'))
-        void pollRefreshCompletion()
+        setMonitoringRefresh(true)
         return
       }
-      await Promise.all([load(), loadStats()])
+      setMonitoringRefresh(false)
+      if (activeRef.current) await Promise.all([load(), loadStats()])
     } catch (e) {
       const msg = e instanceof Error ? e.message : oppT('opportunities.errors.refreshFailed')
       if (/(timeout|timed out)/i.test(msg)) {
         setError(oppT('opportunities.errors.slow'))
-        await load()
+        if (activeRef.current) await load()
       } else {
         setError(msg)
       }
@@ -405,13 +481,13 @@ export default function OpportunitiesPage() {
   }
 
   const resetFilters = useCallback(() => {
-    setMarket(DEFAULT_FILTERS.market)
+    setStoredMarketSelection(DEFAULT_FILTERS.market)
     setSource(DEFAULT_FILTERS.source)
     setHolding(DEFAULT_FILTERS.holding)
     setStrategy(DEFAULT_FILTERS.strategy)
     setRisk(DEFAULT_FILTERS.risk)
     setMinScore(DEFAULT_FILTERS.minScore)
-  }, [setHolding, setMarket, setMinScore, setRisk, setSource, setStrategy])
+  }, [setHolding, setMinScore, setRisk, setSource, setStrategy, setStoredMarketSelection])
 
   const strategyOptions = useMemo(() => {
     return strategyCatalog.map((row) => ({ value: row.code, label: oppT(`opportunities.strategies.${row.code}`, { defaultValue: row.name || row.code }) }))
@@ -448,15 +524,39 @@ export default function OpportunitiesPage() {
         topScore,
       })
     }
-    out.sort((a, b) => {
+    const compareOpportunityRank = (a: GroupedSignal, b: GroupedSignal) => {
       const sourceDelta = Number(b.hasMarketScan) - Number(a.hasMarketScan)
       if (sourceDelta !== 0) return sourceDelta
       const scoreDelta = b.topScore - a.topScore
       if (Math.abs(scoreDelta) > 0.001) return scoreDelta
       return actionPriority(b.primary) - actionPriority(a.primary)
+    }
+    out.sort((a, b) => {
+      if (watchReturnSort !== 'default') {
+        const aReturn = watchPerformance(watchlistStocks.get(a.key), opportunityQuotes.get(a.key))?.percent ?? null
+        const bReturn = watchPerformance(watchlistStocks.get(b.key), opportunityQuotes.get(b.key))?.percent ?? null
+        if (aReturn == null || bReturn == null) {
+          if ((aReturn == null) !== (bReturn == null)) return aReturn == null ? 1 : -1
+        } else if (aReturn !== bReturn) {
+          return watchReturnSort === 'ascending' ? aReturn - bReturn : bReturn - aReturn
+        }
+      }
+      return compareOpportunityRank(a, b)
     })
     return out
-  }, [items, t])
+  }, [items, opportunityQuotes, t, watchlistStocks, watchReturnSort])
+
+  const dateGroupedItems = useMemo(() => {
+    if (watchReturnSort !== 'default') return groupedItems.length > 0 ? [['', groupedItems] as [string, GroupedSignal[]]] : []
+    const grouped = new Map<string, GroupedSignal[]>()
+    for (const group of groupedItems) {
+      const date = group.primary.snapshot_date || snapshotDate || '--'
+      const rows = grouped.get(date) || []
+      rows.push(group)
+      grouped.set(date, rows)
+    }
+    return Array.from(grouped.entries()).sort(([dateA], [dateB]) => dateB.localeCompare(dateA))
+  }, [groupedItems, snapshotDate, watchReturnSort])
 
   const filteredSummary = useMemo(() => {
     const total = groupedItems.length
@@ -516,8 +616,20 @@ export default function OpportunitiesPage() {
             {oppT('opportunities.subtitle')}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-[11px] text-muted-foreground">{snapshotDate || oppT('opportunities.latestSnapshot')}</span>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="h-8 text-[11px] xl:hidden"
+            aria-label={oppT(watchReturnSortLabelKey)}
+            title={oppT(watchReturnSortLabelKey)}
+            onClick={cycleWatchReturnSort}
+          >
+            {watchReturnSort === 'default' ? <ArrowUpDown className="mr-1 h-3.5 w-3.5" /> : watchReturnSort === 'ascending' ? <ChevronUp className="mr-1 h-3.5 w-3.5" /> : <ChevronDown className="mr-1 h-3.5 w-3.5" />}
+            {oppT('opportunities.watchReturnSortLabel')}
+          </Button>
           <Button
             variant="secondary"
             size="sm"
@@ -610,16 +722,28 @@ export default function OpportunitiesPage() {
       )}
 
       <div data-tour="opportunity-filters" className="card p-3 md:p-4 mb-4">
-        <div className="grid grid-cols-2 md:grid-cols-8 gap-2">
-          <Select value={market} onValueChange={(v) => setMarket(v as 'ALL' | 'CN' | 'HK' | 'US')}>
-            <SelectTrigger className="h-8 text-[12px]"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">{oppT('opportunities.markets.ALL')}</SelectItem>
-              <SelectItem value="CN">{oppT('opportunities.markets.CN')}</SelectItem>
-              <SelectItem value="HK">{oppT('opportunities.markets.HK')}</SelectItem>
-              <SelectItem value="US">{oppT('opportunities.markets.US')}</SelectItem>
-            </SelectContent>
-          </Select>
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4 lg:grid-cols-9">
+          <div role="group" aria-label={oppT('opportunities.marketToggleLabel')} className="col-span-2 flex min-w-0 rounded-lg border border-border/60 bg-background p-1 md:col-span-2">
+            {(['ALL', ...OPPORTUNITY_MARKETS] as const).map((value) => {
+              const selected = value === 'ALL' ? markets.length === OPPORTUNITY_MARKETS.length : markets.includes(value)
+              const cannotDeselectLastMarket = value !== 'ALL' && selected && markets.length === 1
+              return (
+                <Button
+                  key={value}
+                  type="button"
+                  size="sm"
+                  variant={selected ? 'default' : 'ghost'}
+                  className="h-7 min-w-0 flex-1 px-1.5 text-[11px]"
+                  aria-pressed={selected}
+                  disabled={cannotDeselectLastMarket}
+                  title={cannotDeselectLastMarket ? oppT('opportunities.marketSelectionRequired') : undefined}
+                  onClick={() => value === 'ALL' ? setStoredMarketSelection('ALL') : toggleMarket(value)}
+                >
+                  {oppT(`opportunities.marketSwitchLabels.${value}`)}
+                </Button>
+              )
+            })}
+          </div>
           <Select value={source} onValueChange={(v) => setSource(v as SourceFilter)}>
             <SelectTrigger className="h-8 text-[12px]"><SelectValue /></SelectTrigger>
             <SelectContent>
@@ -682,131 +806,262 @@ export default function OpportunitiesPage() {
         </div>
       )}
 
-      <div data-tour="opportunity-signals" className="grid min-h-12 grid-cols-1 md:grid-cols-2 gap-3">
-        {groupedItems.map((group) => {
-          const item = group.primary
-          const payload = item.payload && typeof item.payload === 'object' ? item.payload as Record<string, unknown> : {}
-          const sourceMeta = payload.source_meta && typeof payload.source_meta === 'object' ? payload.source_meta as Record<string, unknown> : {}
-          const sourcePlan = sourceMeta.plan && typeof sourceMeta.plan === 'object' ? sourceMeta.plan as Record<string, unknown> : {}
-          const entryLow = toNumberOrNull(item.entry_low) ?? toNumberOrNull(sourcePlan.entry_low)
-          const entryHigh = toNumberOrNull(item.entry_high) ?? toNumberOrNull(sourcePlan.entry_high)
-          const stopLoss = toNumberOrNull(item.stop_loss) ?? toNumberOrNull(sourcePlan.stop_loss)
-          const targetPrice = toNumberOrNull(item.target_price) ?? toNumberOrNull(sourcePlan.target_price)
-          const stateKey = `${item.snapshot_date}:${group.key}`
-          const inWatchlist = watchlist.has(group.key)
-          const breakdown = item.score_breakdown || {}
-          const marketRegime = item.market_regime || {}
-          const crossFeature = item.cross_feature || {}
-          const newsMetric = item.news_metric || {}
-          const strategyHead = group.strategyNames.slice(0, 2).join(' / ') || (item.strategy_name || item.strategy_code)
-          const strategyTailCount = Math.max(0, group.strategyNames.length - 2)
-          const sourceAgentHead = group.sourceAgents[0] || sourceAgentLabel(item.source_agent, oppT)
-          const sourceAgentTailCount = Math.max(0, group.sourceAgents.length - 1)
-          const eventScore = toNumberOrNull(newsMetric.event_score)
-          const eventCount = Number(newsMetric.news_count || 0)
-          const sourceFlags: string[] = []
-          if (group.hasMarketScan) sourceFlags.push(oppT('opportunities.marketCandidate'))
-          if (inWatchlist) sourceFlags.push(oppT('opportunities.watchedStock'))
-          if (sourceFlags.length <= 0) sourceFlags.push(oppT('opportunities.watchPoolShort'))
-          const sourcePoolLabel = group.hasMarketScan
-            ? (group.members.some((x) => x.source_pool === 'mixed') ? oppT('opportunities.marketPlusWatch') : oppT('opportunities.marketPoolShort'))
-            : oppT(`opportunities.sourcePools.${item.source_pool || 'watchlist'}`, { defaultValue: oppT('opportunities.watchPoolShort') })
-          return (
-            <div key={stateKey} className={`card p-4 transition-colors ${toneClass(item)}`}>
-              <button className="w-full text-left" onClick={() => openSignalDetail(item)}>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[15px] font-semibold truncate">{item.stock_name || item.stock_symbol}</div>
-                    <div className="text-[11px] text-muted-foreground font-mono">{item.stock_market}:{item.stock_symbol}</div>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-[12px]">
-                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] ${actionBadgeClass(item.action)}`}>
-                        {displayActionLabel(item, oppT)}
-                      </span>
+      <div data-tour="opportunity-signals" className="min-h-12 space-y-5">
+        <div className="mb-2 hidden grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 text-[10px] font-semibold text-muted-foreground sm:px-4 xl:grid xl:gap-x-4">
+          <div className={`grid min-w-0 grid-cols-[minmax(130px,1fr)_minmax(140px,1.1fr)_minmax(155px,1.15fr)_minmax(80px,.6fr)_minmax(135px,1fr)_minmax(60px,.4fr)] items-center gap-x-3 ${OPPORTUNITY_TABLE_GRID_COLUMNS}`}>
+            <span>{oppT('stocksPage.messages.stock')}</span>
+            <span>{oppT('opportunities.strategySignal')}</span>
+            <span>{oppT('opportunities.entry')}</span>
+            <span>{oppT('opportunities.stopLoss')}</span>
+            <span>{oppT('opportunities.target')}</span>
+            <span>{oppT('opportunities.currentPrice')}</span>
+            <button
+              type="button"
+              className="inline-flex min-w-0 items-center gap-1 rounded-sm text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70"
+              aria-label={oppT(watchReturnSortLabelKey)}
+              title={oppT(watchReturnSortLabelKey)}
+              onClick={cycleWatchReturnSort}
+            >
+              <span className="truncate">{oppT('opportunities.watchPriceChange')}</span>
+              {watchReturnSort === 'default' ? (
+                <ArrowUpDown aria-hidden="true" className="h-3 w-3 shrink-0 text-muted-foreground/60" />
+              ) : watchReturnSort === 'ascending' ? (
+                <ChevronUp aria-hidden="true" className="h-3 w-3 shrink-0 text-primary" />
+              ) : (
+                <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0 text-primary" />
+              )}
+            </button>
+            <span className="justify-self-end text-right">{oppT('opportunities.score')}</span>
+          </div>
+          <span className="w-[100px] text-center">{oppT('stocksPage.messages.actions')}</span>
+        </div>
+        {dateGroupedItems.map(([date, dateItems]) => (
+          <section key={date || 'sorted'} aria-labelledby={date ? `opportunity-date-${date}` : undefined}>
+            {date && (
+              <div className="mb-2 flex items-center gap-3 px-1">
+                <span className="h-7 w-1 shrink-0 rounded-full bg-primary" />
+                <h3 id={`opportunity-date-${date}`} className="font-mono text-[13px] font-semibold text-foreground">{date}</h3>
+                <span className="shrink-0 text-[11px] text-muted-foreground">{oppT('opportunities.stockCount', { count: dateItems.length })}</span>
+                <div className="h-px flex-1 bg-border/60" />
+              </div>
+            )}
+
+            <div className="overflow-hidden rounded-2xl border border-border/60 bg-card">
+              {dateItems.map((group) => {
+                const item = group.primary
+                const payload = item.payload && typeof item.payload === 'object' ? item.payload as Record<string, unknown> : {}
+                const sourceMeta = payload.source_meta && typeof payload.source_meta === 'object' ? payload.source_meta as Record<string, unknown> : {}
+                const sourcePlan = sourceMeta.plan && typeof sourceMeta.plan === 'object' ? sourceMeta.plan as Record<string, unknown> : {}
+                const entryLow = toNumberOrNull(item.entry_low) ?? toNumberOrNull(sourcePlan.entry_low)
+                const entryHigh = toNumberOrNull(item.entry_high) ?? toNumberOrNull(sourcePlan.entry_high)
+                const stopLoss = toNumberOrNull(item.stop_loss) ?? toNumberOrNull(sourcePlan.stop_loss)
+                const targetPrice = toNumberOrNull(item.target_price) ?? toNumberOrNull(sourcePlan.target_price)
+                const stateKey = `${item.snapshot_date}:${group.key}`
+                const detailsId = `opportunity-details-${stateKey}`
+                const isExpanded = expandedSignalKey === stateKey
+                const inWatchlist = watchlist.has(group.key)
+                const watchStock = watchlistStocks.get(group.key)
+                const quote = opportunityQuotes.get(group.key)
+                const dailyChange = quote?.change_pct != null && Number.isFinite(quote.change_pct) ? quote.change_pct : null
+                const performance = watchPerformance(watchStock, quote)
+                const breakdown = item.score_breakdown || {}
+                const marketRegime = item.market_regime || {}
+                const crossFeature = item.cross_feature || {}
+                const newsMetric = item.news_metric || {}
+                const strategyHead = group.strategyNames.slice(0, 2).join(' / ') || (item.strategy_name || item.strategy_code)
+                const strategyTailCount = Math.max(0, group.strategyNames.length - 2)
+                const sourceAgentHead = group.sourceAgents[0] || sourceAgentLabel(item.source_agent, oppT)
+                const sourceAgentTailCount = Math.max(0, group.sourceAgents.length - 1)
+                const marketBadge = oppT(`opportunities.marketBadges.${item.stock_market || 'CN'}`, { defaultValue: item.stock_market || 'CN' })
+                const eventScore = toNumberOrNull(newsMetric.event_score)
+                const eventCount = Number(newsMetric.news_count || 0)
+                const sourceFlags: string[] = []
+                if (group.hasMarketScan) sourceFlags.push(oppT('opportunities.marketCandidate'))
+                if (inWatchlist) sourceFlags.push(oppT('opportunities.watchedStock'))
+                if (sourceFlags.length <= 0) sourceFlags.push(oppT('opportunities.watchPoolShort'))
+                const sourcePoolLabel = group.hasMarketScan
+                  ? (group.members.some((x) => x.source_pool === 'mixed') ? oppT('opportunities.marketPlusWatch') : oppT('opportunities.marketPoolShort'))
+                  : oppT(`opportunities.sourcePools.${item.source_pool || 'watchlist'}`, { defaultValue: oppT('opportunities.watchPoolShort') })
+                const riskLabel = oppT(`opportunities.riskLevels.${item.risk_level || 'medium'}`, { defaultValue: item.risk_level || '--' })
+
+                return (
+                  <div key={stateKey} className="border-b border-border/50 transition-colors last:border-b-0 hover:bg-accent/20">
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-3 sm:px-4 xl:gap-x-4">
+                      <button
+                        type="button"
+                        className={`grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 sm:grid-cols-[minmax(0,1fr)_minmax(130px,auto)_auto] ${OPPORTUNITY_TABLE_GRID_COLUMNS}`}
+                        onClick={() => openSignalDetail(item)}
+                      >
+                        <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2.5">
+                          <span className="inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 px-1.5 text-[10px] font-semibold text-primary">
+                            {marketBadge}
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block truncate font-mono text-[13px] font-semibold text-foreground">{item.stock_symbol}</span>
+                            <span className="block truncate text-[11px] text-muted-foreground">{item.stock_name || item.stock_symbol}</span>
+                          </span>
+                        </div>
+
+                        <div className="col-span-2 row-start-2 min-w-0 sm:col-span-1 sm:col-start-2 sm:row-start-1 xl:col-start-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className={`inline-flex items-center rounded px-2 py-0.5 text-[10px] ${actionBadgeClass(item.action)}`}>
+                              {displayActionLabel(item, oppT)}
+                            </span>
+                            <span className="max-w-full truncate rounded-full border border-border/60 px-2 py-0.5 text-[10px] text-muted-foreground">
+                              {strategyHead}{strategyTailCount > 0 ? ` +${strategyTailCount}` : ''}
+                            </span>
+                          </div>
+                          <div className="mt-1 line-clamp-1 text-[11px] text-muted-foreground" title={item.signal || item.reason || ''}>
+                            {item.signal || item.reason || '--'}
+                          </div>
+                        </div>
+
+                        <div className="col-span-2 row-start-3 grid min-w-0 grid-cols-3 gap-2 sm:col-span-3 sm:col-start-1 sm:row-start-2 xl:contents">
+                          <div className="min-w-0 rounded-lg border border-border/40 bg-muted/20 px-2 py-1.5 xl:col-start-3 xl:row-start-1 xl:rounded-none xl:border-0 xl:bg-transparent xl:px-0 xl:py-0">
+                            <div className="text-[9px] text-muted-foreground">{oppT('opportunities.entry')}</div>
+                            <div className="break-words font-mono tabular-nums text-[10px] font-medium text-foreground xl:whitespace-nowrap xl:text-[11px]">{formatEntryDisplay(item.action, entryLow, entryHigh, oppT)}</div>
+                          </div>
+                          <div className="min-w-0 rounded-lg border border-border/40 bg-muted/20 px-2 py-1.5 xl:col-start-4 xl:row-start-1 xl:rounded-none xl:border-0 xl:bg-transparent xl:px-0 xl:py-0">
+                            <div className="text-[9px] text-muted-foreground">{oppT('opportunities.stopLoss')}</div>
+                            <div className="break-words font-mono tabular-nums text-[10px] font-medium text-foreground xl:whitespace-nowrap xl:text-[11px]">{formatPlanPrice(stopLoss)}</div>
+                          </div>
+                          <div className="min-w-0 rounded-lg border border-border/40 bg-muted/20 px-2 py-1.5 xl:col-start-5 xl:row-start-1 xl:rounded-none xl:border-0 xl:bg-transparent xl:px-0 xl:py-0">
+                            <div className="text-[9px] text-muted-foreground">{oppT('opportunities.target')}</div>
+                            <div className="break-words font-mono tabular-nums text-[10px] font-medium text-foreground xl:whitespace-nowrap xl:text-[11px]">{formatPlanPrice(targetPrice)}</div>
+                          </div>
+                        </div>
+
+                        <div className={`col-span-2 row-start-4 grid gap-2 sm:col-span-3 sm:col-start-1 sm:row-start-3 xl:contents ${watchStock ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                          <div className="min-w-0 rounded-lg border border-border/40 bg-muted/20 px-2 py-1.5 xl:col-start-6 xl:row-start-1 xl:rounded-none xl:border-0 xl:bg-transparent xl:px-0 xl:py-0">
+                            <div className="text-[9px] text-muted-foreground">{oppT('opportunities.currentPrice')}</div>
+                            <div className="flex min-w-0 items-baseline gap-1 whitespace-nowrap font-mono leading-5">
+                              <span className="text-[13px] font-semibold text-foreground">
+                                {quote?.current_price != null
+                                  ? formatWatchPrice(quote.current_price, item.stock_market || 'CN', watchStock?.asset_type)
+                                  : oppT('opportunities.currentPriceUnavailable')}
+                              </span>
+                              <span className="shrink-0 text-[10px] text-muted-foreground/60">/</span>
+                              <span className={`text-[11px] font-semibold ${marketSignTextClass(dailyChange)}`}>
+                                {dailyChange == null ? '--' : `${dailyChange >= 0 ? '+' : ''}${dailyChange.toFixed(2)}%`}
+                              </span>
+                            </div>
+                          </div>
+                          {watchStock && (
+                            <div className="min-w-0 rounded-lg border border-border/40 bg-muted/20 px-2 py-1.5 xl:col-start-7 xl:row-start-1 xl:rounded-none xl:border-0 xl:bg-transparent xl:px-0 xl:py-0">
+                              <div className="text-[9px] text-muted-foreground xl:hidden">{oppT('opportunities.watchPriceChange')}</div>
+                              <div className="flex min-w-0 items-baseline gap-1 whitespace-nowrap font-mono text-[11px] leading-5">
+                                <span className="font-medium text-foreground">
+                                  {watchStock.watch_price != null
+                                    ? formatWatchPrice(watchStock.watch_price, item.stock_market || 'CN', watchStock.asset_type)
+                                    : oppT('opportunities.watchPriceUnavailable')}
+                                </span>
+                                <span className="text-muted-foreground/60">/</span>
+                                {performance ? (
+                                  <span className={`font-semibold ${marketSignTextClass(performance.percent)}`}>
+                                    {performance.percent >= 0 ? '+' : ''}{performance.percent.toFixed(2)}%
+                                  </span>
+                                ) : (
+                                  <span className="text-muted-foreground">{oppT('opportunities.watchChangeUnavailable')}</span>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="col-start-2 row-start-1 justify-self-end text-right sm:col-start-3 sm:row-start-1 xl:col-start-8">
+                          <div className={`font-mono text-[17px] font-semibold leading-none ${Number(item.rank_score || item.score || 0) >= 80 ? 'text-primary' : 'text-foreground'}`}>
+                            {Math.round(item.rank_score || item.score || 0)}
+                          </div>
+                          <div className="mt-1 text-[9px] text-muted-foreground">{oppT('opportunities.score')}</div>
+                          <span className="mt-1 inline-flex rounded-full border border-border/60 px-2 py-0.5 text-[9px] text-muted-foreground">{riskLabel}</span>
+                        </div>
+                      </button>
+
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => openSignalDetail(item)}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70"
+                          title={oppT('opportunities.detail.title')}
+                          aria-label={`${oppT('opportunities.detail.title')}: ${item.stock_name || item.stock_symbol}`}
+                        >
+                          <LineChart className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedSignalKey(isExpanded ? null : stateKey)}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70"
+                          title={oppT(isExpanded ? 'opportunities.collapseDetails' : 'opportunities.scoreDetails')}
+                          aria-label={oppT(isExpanded ? 'opportunities.collapseDetails' : 'opportunities.scoreDetails')}
+                          aria-expanded={isExpanded}
+                          aria-controls={detailsId}
+                        >
+                          <ChevronDown className={`h-4 w-4 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShareSignal(item)}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70"
+                          title={oppT('opportunities.share')}
+                          aria-label={`${oppT('opportunities.share')}: ${item.stock_name || item.stock_symbol}`}
+                        >
+                          <Share2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
-                    <div className={`text-[12px] font-mono mt-1 ${Number(item.rank_score || item.score || 0) >= 80 ? 'text-primary' : 'text-muted-foreground'}`}>
-                      {oppT('opportunities.score')} {Math.round(item.rank_score || item.score || 0)}
-                    </div>
-                    {item.ai_score != null && (
-                      <div className="mt-1 flex items-center justify-end gap-1">
-                        <span className="text-[10px] text-muted-foreground">AI</span>
-                        <span className={`inline-flex items-center justify-center min-w-[18px] px-1.5 py-0.5 rounded text-[11px] font-semibold ${item.ai_score >= 8 ? 'bg-green-500/20 text-green-400' : item.ai_score >= 6 ? 'bg-primary/20 text-primary' : item.ai_score >= 4 ? 'bg-amber-500/20 text-amber-400' : 'bg-red-500/20 text-red-400'}`}>
-                          {item.ai_score}
-                        </span>
+
+                    {isExpanded && (
+                      <div id={detailsId} className="border-t border-border/40 bg-background/40 px-4 py-3 sm:px-5">
+                        <div className="grid grid-cols-1 gap-x-5 gap-y-2 text-[11px] text-muted-foreground sm:grid-cols-2 xl:grid-cols-4">
+                          <div>{oppT('opportunities.invalidation')}: {item.invalidation || '--'}</div>
+                          <div>{oppT('opportunities.source')}: {sourceFlags.join(' + ')}</div>
+                          <div>{oppT('opportunities.sourcePool')}: {sourcePoolLabel}</div>
+                          <div>
+                            {oppT('opportunities.sourceAgent')}: {sourceAgentHead}
+                            {sourceAgentTailCount > 0 ? ` +${sourceAgentTailCount}` : ''}
+                          </div>
+                          <div>{oppT('opportunities.risk')}: {riskLabel}</div>
+                          <div>{oppT('opportunities.regime')}: {oppT(`opportunities.regimes.${String(marketRegime.regime || 'neutral')}`, { defaultValue: String(marketRegime.regime || '--') })}</div>
+                          <div>{oppT('opportunities.holding')}: {item.is_holding_snapshot ? oppT('opportunities.held') : oppT('opportunities.unheldStatus')}</div>
+                          <div>{oppT('opportunities.market')}: {oppT(`opportunities.markets.${item.stock_market}`, { defaultValue: item.stock_market })}</div>
+                          {item.ai_score != null && <div>{oppT('opportunities.aiScore')}: {item.ai_score}</div>}
+                          <div>{oppT('opportunities.autoEvaluation')}</div>
+                        </div>
+                        <div className="mt-3 grid grid-cols-2 gap-x-5 gap-y-2 border-t border-border/40 pt-3 text-[10px] text-muted-foreground sm:grid-cols-3 xl:grid-cols-6">
+                          <div>{oppT('opportunities.factors.alpha_score')}: {formatMetric(breakdown.alpha_score)}</div>
+                          <div>{oppT('opportunities.catalyst')}: {formatMetric(breakdown.catalyst_score)}</div>
+                          <div>{oppT('opportunities.quality')}: {formatMetric(breakdown.quality_score)}</div>
+                          <div>{oppT('opportunities.riskPenalty')}: {formatMetric(breakdown.risk_penalty)}</div>
+                          <div>{oppT('opportunities.relativeStrength')}: {crossFeature.relative_strength_pct != null ? `${Number(crossFeature.relative_strength_pct).toFixed(0)}${oppT('opportunities.sample')}` : '--'}</div>
+                          <div>{oppT('opportunities.eventCatalyst')}: {eventScore != null ? eventScore.toFixed(1) : '--'}{eventCount > 0 ? ` (${eventCount})` : ''}</div>
+                        </div>
+                        {item.factor_explain && (((item.factor_explain.positive?.length ?? 0) > 0) || ((item.factor_explain.negative?.length ?? 0) > 0)) && (
+                          <div className="mt-3 flex flex-wrap gap-1">
+                            {(item.factor_explain.positive ?? []).map((factor) => (
+                              <span key={`p-${factor.factor}`} className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] bg-market-up/15 text-market-up">
+                                {oppT(`opportunities.factors.${factor.factor}`, { defaultValue: factor.label || factor.factor })} +{Math.abs(factor.contribution).toFixed(1)}
+                              </span>
+                            ))}
+                            {(item.factor_explain.negative ?? []).map((factor) => (
+                              <span key={`n-${factor.factor}`} className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] bg-market-down/15 text-market-down">
+                                {oppT(`opportunities.factors.${factor.factor}`, { defaultValue: factor.label || factor.factor })} {factor.contribution.toFixed(1)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {item.constrained && (
+                          <div className="mt-3 text-[10px] text-amber-500">
+                            {oppT('opportunities.constraint')}: {(item.constraint_reasons || []).join('; ') || oppT('opportunities.autoDowngraded')}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
-                </div>
-                <div className="mt-2 text-[12px] text-foreground line-clamp-2">{item.signal || item.reason || '--'}</div>
-                <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-muted-foreground">
-                  <div>{oppT('opportunities.entry')}: {formatEntryDisplay(item.action, entryLow, entryHigh, oppT)}</div>
-                  <div>{oppT('opportunities.stopLoss')}: {formatPlanPrice(stopLoss)}</div>
-                  <div>{oppT('opportunities.target')}: {formatPlanPrice(targetPrice)}</div>
-                  <div>{oppT('opportunities.invalidation')}: {item.invalidation || '--'}</div>
-                  <div>
-                    {oppT('opportunities.strategy')}: {strategyHead}
-                    {strategyTailCount > 0 ? ` +${strategyTailCount}` : ''}
-                  </div>
-                  <div>{oppT('opportunities.sourcePool')}: {sourcePoolLabel}</div>
-                  <div>
-                    {oppT('opportunities.sourceAgent')}: {sourceAgentHead}
-                    {sourceAgentTailCount > 0 ? ` +${sourceAgentTailCount}` : ''}
-                  </div>
-                  <div>{oppT('opportunities.risk')}: {oppT(`opportunities.riskLevels.${item.risk_level || 'medium'}`, { defaultValue: item.risk_level || '--' })}</div>
-                  <div>{oppT('opportunities.regime')}: {oppT(`opportunities.regimes.${String(marketRegime.regime || 'neutral')}`, { defaultValue: String(marketRegime.regime || '--') })}</div>
-                  <div>{oppT('opportunities.holding')}: {item.is_holding_snapshot ? oppT('opportunities.held') : oppT('opportunities.unheldStatus')}</div>
-                  <div>{oppT('opportunities.market')}: {oppT(`opportunities.markets.${item.stock_market}`, { defaultValue: item.stock_market })}</div>
-                </div>
-                <div className="mt-2 grid grid-cols-2 gap-2 text-[10px] text-muted-foreground">
-                  <div>Alpha: {formatMetric(breakdown.alpha_score)}</div>
-                  <div>{oppT('opportunities.catalyst')}: {formatMetric(breakdown.catalyst_score)}</div>
-                  <div>{oppT('opportunities.quality')}: {formatMetric(breakdown.quality_score)}</div>
-                  <div>{oppT('opportunities.riskPenalty')}: {formatMetric(breakdown.risk_penalty)}</div>
-                  <div>{oppT('opportunities.relativeStrength')}: {crossFeature.relative_strength_pct != null ? `${Number(crossFeature.relative_strength_pct).toFixed(0)}${oppT('opportunities.sample')}` : '--'}</div>
-                  <div>{oppT('opportunities.eventCatalyst')}: {eventScore != null ? eventScore.toFixed(1) : '--'}{eventCount > 0 ? ` (${eventCount})` : ''}</div>
-                </div>
-                {item.factor_explain && (((item.factor_explain.positive?.length ?? 0) > 0) || ((item.factor_explain.negative?.length ?? 0) > 0)) && (
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {(item.factor_explain.positive ?? []).map((f) => (
-                      <span key={`p-${f.factor}`} className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] bg-market-up/15 text-market-up">
-                        {oppT(`opportunities.factors.${f.factor}`, { defaultValue: f.label || f.factor })} +{Math.abs(f.contribution).toFixed(1)}
-                      </span>
-                    ))}
-                    {(item.factor_explain.negative ?? []).map((f) => (
-                      <span key={`n-${f.factor}`} className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] bg-market-down/15 text-market-down">
-                        {oppT(`opportunities.factors.${f.factor}`, { defaultValue: f.label || f.factor })} {f.contribution.toFixed(1)}
-                      </span>
-                    ))}
-                  </div>
-                )}
-                {item.constrained && (
-                  <div className="mt-2 text-[10px] text-amber-400">
-                    {oppT('opportunities.constraint')}: {(item.constraint_reasons || []).join('; ') || oppT('opportunities.autoDowngraded')}
-                  </div>
-                )}
-              </button>
-
-              <div className="mt-3 flex items-center justify-between">
-                <div className="text-[10px] text-muted-foreground">
-                  {oppT('opportunities.source')}: {sourceFlags.join(' + ')}
-                </div>
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setShareSignal(item)}
-                    className="inline-flex items-center gap-1 text-[10px] text-muted-foreground transition-colors hover:text-primary"
-                    title={oppT('opportunities.share')}
-                  >
-                    <Share2 className="h-3 w-3" />
-                    {oppT('opportunities.share')}
-                  </button>
-                  <div className="text-[10px] text-muted-foreground">{oppT('opportunities.autoEvaluation')}</div>
-                </div>
-              </div>
+                )
+              })}
             </div>
-          )
-        })}
+          </section>
+        ))}
       </div>
 
       {!loading && groupedItems.length === 0 && (

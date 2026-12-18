@@ -199,6 +199,7 @@ export default function StocksPage() {
   // Stock list filter
   const [stockListFilter, setStockListFilter] = useState('')  // '' = 全部, 'CN' = A股, 'HK' = 港股, 'US' = 美股
   const [watchlistSort, setWatchlistSort] = useState<'default' | 'ascending' | 'descending'>('default')
+  const cycleWatchlistSort = () => setWatchlistSort(current => current === 'default' ? 'ascending' : current === 'ascending' ? 'descending' : 'default')
   const viewTab = tour?.active && ['stock', 'quote', 'analysis'].includes(tour.step || '') ? 'watchlist' : savedViewTab
   useEffect(() => {
     if (!tour?.active || !['stock', 'quote', 'analysis'].includes(tour.step || '')) return
@@ -2195,6 +2196,24 @@ export default function StocksPage() {
                   {opt.label} ({opt.count})
                 </button>
               ))}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="h-7 px-2 text-[11px] xl:hidden"
+                aria-label={stockT(watchlistSort === 'default' ? 'stocksPage.messages.watchSortSinceAddedDefault' : watchlistSort === 'ascending' ? 'stocksPage.messages.watchSortSinceAddedAscending' : 'stocksPage.messages.watchSortSinceAddedDescending')}
+                title={stockT(watchlistSort === 'default' ? 'stocksPage.messages.watchSortSinceAddedDefault' : watchlistSort === 'ascending' ? 'stocksPage.messages.watchSortSinceAddedAscending' : 'stocksPage.messages.watchSortSinceAddedDescending')}
+                onClick={cycleWatchlistSort}
+              >
+                {watchlistSort === 'default' ? (
+                  <ArrowUpDown aria-hidden="true" className="h-3 w-3" />
+                ) : watchlistSort === 'ascending' ? (
+                  <ChevronUp aria-hidden="true" className="h-3 w-3" />
+                ) : (
+                  <ChevronDown aria-hidden="true" className="h-3 w-3" />
+                )}
+                {stockT('stocksPage.messages.watchSortPercentLabel')}
+              </Button>
               <button
                 onClick={() => setWatchlistOnlyAlerts(!watchlistOnlyAlerts)}
                 aria-pressed={watchlistOnlyAlerts}
@@ -2220,17 +2239,16 @@ export default function StocksPage() {
             </div>
           ) : (
             <>
-            <div className="mb-3 hidden xl:grid grid-cols-[minmax(190px,0.9fr)_minmax(100px,0.55fr)_minmax(150px,0.8fr)_minmax(240px,1.4fr)_minmax(95px,0.6fr)_minmax(82px,0.5fr)_184px] items-center gap-x-4 border-b border-border/40 px-3 pb-2 text-[10px] font-semibold text-muted-foreground">
+            <div className="mb-3 hidden xl:grid grid-cols-[minmax(190px,0.9fr)_minmax(180px,0.95fr)_minmax(240px,1.4fr)_minmax(95px,0.6fr)_minmax(82px,0.5fr)_184px] items-center gap-x-4 border-b border-border/40 px-3 pb-2 text-[10px] font-semibold text-muted-foreground">
               <span>{stockT('stocksPage.messages.stock')}</span>
-              <span>{stockT('stocksPage.messages.watchColumnPrice')}</span>
               <button
                 type="button"
                 className="inline-flex items-center gap-1 rounded-sm text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                 aria-label={stockT(watchlistSort === 'default' ? 'stocksPage.messages.watchSortSinceAddedDefault' : watchlistSort === 'ascending' ? 'stocksPage.messages.watchSortSinceAddedAscending' : 'stocksPage.messages.watchSortSinceAddedDescending')}
                 title={stockT(watchlistSort === 'default' ? 'stocksPage.messages.watchSortSinceAddedDefault' : watchlistSort === 'ascending' ? 'stocksPage.messages.watchSortSinceAddedAscending' : 'stocksPage.messages.watchSortSinceAddedDescending')}
-                onClick={() => setWatchlistSort(current => current === 'default' ? 'ascending' : current === 'ascending' ? 'descending' : 'default')}
+                onClick={cycleWatchlistSort}
               >
-                <span>{stockT('stocksPage.messages.watchSinceAdded')}</span>
+                <span>{stockT('stocksPage.messages.watchColumnPriceChange')}</span>
                 {watchlistSort === 'default' ? (
                   <ArrowUpDown aria-hidden="true" className="h-3 w-3 text-muted-foreground/60" />
                 ) : watchlistSort === 'ascending' ? (
@@ -2264,9 +2282,6 @@ export default function StocksPage() {
                 const quote = getStockQuote(`${stock.market}:${stock.symbol}`)
                 const changeColor = marketSignTextClass(quote?.change_pct)
                 const sinceAddedPct = watchChangePct(stock)
-                const sinceAddedAmount = sinceAddedPct != null && quote?.current_price != null && stock.watch_price != null
-                  ? quote.current_price - stock.watch_price
-                  : null
                 const { suggestion, kline } = getSuggestionForStock(stock.symbol, stock.market)
                 const eligiblePositionAccounts = positionAccountsWithoutStock(stock.id)
                 return (
@@ -2283,7 +2298,7 @@ export default function StocksPage() {
                       setAgentDialogStock(stock)
                     }}
                   >
-                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 xl:grid-cols-[minmax(190px,0.9fr)_minmax(100px,0.55fr)_minmax(150px,0.8fr)_minmax(240px,1.4fr)_minmax(95px,0.6fr)_minmax(82px,0.5fr)_184px] xl:gap-x-4 xl:gap-y-0">
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 xl:grid-cols-[minmax(190px,0.9fr)_minmax(180px,0.95fr)_minmax(240px,1.4fr)_minmax(95px,0.6fr)_minmax(82px,0.5fr)_184px] xl:gap-x-4 xl:gap-y-0">
                       <div className="col-start-1 row-start-1 min-w-0 xl:col-start-1 xl:row-start-1">
                         <div className="flex min-w-0 items-center gap-1.5">
                           <span className={`shrink-0 rounded px-1 py-0.5 text-[9px] ${marketBadge(stock.market).style}`}>
@@ -2307,7 +2322,7 @@ export default function StocksPage() {
                         </div>
                       </div>
 
-                      <div className="col-start-2 row-start-1 whitespace-nowrap text-right xl:col-start-6 xl:row-start-1">
+                      <div className="col-start-2 row-start-1 whitespace-nowrap text-right xl:col-start-5 xl:row-start-1">
                         <div title={quoteHint(quote || {})} className={`flex items-baseline justify-end gap-1.5 font-mono ${changeColor}`}>
                           <span className="text-[13px] font-bold leading-none">
                             {quote?.current_price != null ? formatQuotePrice(quote.current_price, stock.asset_type, stock.market) : '--'}
@@ -2320,32 +2335,30 @@ export default function StocksPage() {
 
                       <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/30 pt-1 text-[10px] text-muted-foreground xl:contents">
                         <div className="flex min-w-0 flex-col gap-0.5 xl:col-start-2 xl:row-start-1 xl:justify-center">
-                          {stock.watch_price != null ? (
-                            <span className="whitespace-nowrap" title={stock.watch_price_at ? stockT('stocksPage.messages.watchPriceCapturedAt', { date: formatWatchDate(stock.watch_price_at) }) : undefined}>
-                              <span className="xl:hidden">{stockT('stocksPage.messages.watchPrice', { price: formatWatchPrice(stock.watch_price, stock) })}</span>
-                              <span className="hidden xl:inline">{formatWatchPrice(stock.watch_price, stock)}</span>
+                          <span className="text-[9px] text-muted-foreground xl:hidden">{stockT('stocksPage.messages.watchColumnPriceChange')}</span>
+                          <span className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
+                            <span
+                              className="font-mono font-medium text-foreground"
+                              title={stock.watch_price_at ? stockT('stocksPage.messages.watchPriceCapturedAt', { date: formatWatchDate(stock.watch_price_at) }) : stockT('stocksPage.messages.watchPriceUnavailable')}
+                            >
+                              {stock.watch_price != null ? formatWatchPrice(stock.watch_price, stock) : stockT('stocksPage.messages.empty')}
                             </span>
-                          ) : (
-                            <span className="whitespace-nowrap" title={stockT('stocksPage.messages.watchPriceUnavailable')}>
-                              <span className="xl:hidden">{stockT('stocksPage.messages.watchPriceUnavailable')}</span>
-                              <span className="hidden xl:inline">{stockT('stocksPage.messages.empty')}</span>
-                            </span>
-                          )}
+                            <span className="text-muted-foreground/60">/</span>
+                            {sinceAddedPct != null ? (
+                              <span className={`font-mono font-semibold ${marketSignTextClass(sinceAddedPct)}`}>
+                                {sinceAddedPct >= 0 ? '+' : ''}{sinceAddedPct.toFixed(2)}%
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">{stockT('stocksPage.messages.watchChangeUnavailable')}</span>
+                            )}
+                          </span>
                           {watchlistSort !== 'default' && (
                             <span className="whitespace-nowrap text-[9px] text-muted-foreground/70">
                               {stockT('stocksPage.messages.watchAdded', { date: formatWatchDate(stock.created_at) })}
                             </span>
                           )}
                         </div>
-                        <div className="flex min-w-0 flex-col gap-0.5 xl:col-start-3 xl:row-start-1 xl:justify-center">
-                          <span className="text-[9px] text-muted-foreground xl:hidden">{stockT('stocksPage.messages.watchSinceAdded')}</span>
-                          {sinceAddedPct != null && sinceAddedAmount != null ? (
-                            <span className={`whitespace-nowrap font-mono font-medium ${marketSignTextClass(sinceAddedPct)}`}>
-                              {sinceAddedPct >= 0 ? '+' : ''}{sinceAddedPct.toFixed(2)}% ({sinceAddedAmount >= 0 ? '+' : ''}{formatWatchPrice(sinceAddedAmount, stock)})
-                            </span>
-                          ) : <span className="whitespace-nowrap">{stockT('stocksPage.messages.watchChangeUnavailable')}</span>}
-                        </div>
-                        <div className="flex min-w-0 items-center gap-2 xl:col-start-4 xl:row-start-1 xl:border-l xl:border-border/60 xl:pl-3">
+                        <div className="flex min-w-0 items-center gap-2 xl:col-start-3 xl:row-start-1 xl:border-l xl:border-border/60 xl:pl-3">
                           <span className="shrink-0 text-[9px] text-muted-foreground xl:hidden">{stockT('stocksPage.messages.watchColumnAnalysis')}</span>
                           {(suggestion || kline) ? (
                             <SuggestionBadge
@@ -2359,7 +2372,7 @@ export default function StocksPage() {
                             />
                           ) : <span className="text-muted-foreground/60">{stockT('stocksPage.messages.empty')}</span>}
                         </div>
-                        <div className="flex shrink-0 items-center gap-x-2 xl:col-start-5 xl:row-start-1 xl:border-l xl:border-border/60 xl:pl-3">
+                        <div className="flex shrink-0 items-center gap-x-2 xl:col-start-4 xl:row-start-1 xl:border-l xl:border-border/60 xl:pl-3">
                           {stock.agents && stock.agents.length > 0 ? (
                             <Badge variant="secondary" className="whitespace-nowrap px-1.5 py-0 text-[9px]">{stockT('stocksPage.messages.agentCount', { count: stock.agents.length })}</Badge>
                           ) : (
@@ -2375,7 +2388,7 @@ export default function StocksPage() {
                       </div>
 
                       <div
-                        className="col-span-2 flex items-center justify-end gap-0.5 xl:col-span-1 xl:col-start-7 xl:row-start-1 xl:shrink-0"
+                        className="col-span-2 flex items-center justify-end gap-0.5 xl:col-span-1 xl:col-start-6 xl:row-start-1 xl:shrink-0"
                         onClick={(e) => e.stopPropagation()}
                       >
                         {accounts.length === 0 || eligiblePositionAccounts.length > 0 ? (

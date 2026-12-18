@@ -1,6 +1,6 @@
 # FEAT-001 A 股数据接入增强
 
-状态：in_progress（PR1/PR2/PR3 既有切片已实现；左侧独立证券状态与北交所 92 代码支持正在补充；PR4 暂缓）
+状态：in_progress（PR1/PR2/PR3 既有切片已实现；左侧独立证券状态与北交所 92 代码已接入，920001 真实源样本 PASS、全量快照 PARTIAL；PR4 暂缓）
 负责人：hengeek；更新时间：2026-12-17
 Issue/任务：项目内 `FEAT-001`；数据能力评估来源 [simonlin1212/a-stock-data](https://github.com/simonlin1212/a-stock-data)（Apache-2.0）
 实施方案：[FEAT-001 实施目录](../impls/FEAT-001-a-share-data-enrichment/README.md)
@@ -146,4 +146,5 @@ AC-01 ~ AC-16 属于本期交付（PR1~PR3）。AC-17 ~ AC-21 属于暂缓的 PR
 | PR3 切片 3A | 本地自动化验证 PASS；真实申万 xls PASS；真实 Baostock ST/上市信息未执行 | 未提交 | — | 命令与结果见 [impl_log](../impls/FEAT-001-a-share-data-enrichment/impl_log.md) |
 | PR3 切片 3B | 本地自动化验证 PASS；真实通达信盘后包 PASS；真实 UI 未执行 | 未提交 | — | 命令与结果见 [impl_log](../impls/FEAT-001-a-share-data-enrichment/impl_log.md) |
 | PR3 切片 3B 数据质量修复 | 自动化 PASS；真实两日期缓存复用与缺失标记 PASS；真实 UI 未执行 | 未提交 | — | 全市场因子消费、整包缓存、60 分钟结算缓冲、missing 标记；见 [impl_log](../impls/FEAT-001-a-share-data-enrichment/impl_log.md) |
+| PR3 左侧自动风险核验补充（3C） | 920001 真实目录/停复牌样本 PASS；快照发布为 PARTIAL，含 140 个 92 代码（119 个 `verified`）；PE 缺失与 AC-23 故障边界未覆盖 | 未提交 | — | `920001` 的负 PE 未通过左侧准入，故不在排名明细；证据与限制见 [impl_log](../impls/FEAT-001-a-share-data-enrichment/impl_log.md) |
 | PR4 | 暂缓 | — | — | 用户 2026-11-12 确认暂不实施；方案保留 |

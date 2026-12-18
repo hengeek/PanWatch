@@ -30,6 +30,7 @@ from marketdata.vendors.flash_news import (
 )
 from marketdata.vendors.kline import (
     EastmoneyKlineVendor,
+    SseDailyKlineVendor,
     StooqKlineVendor,
     TencentKlineVendor,
     YahooKlineVendor,
@@ -40,9 +41,15 @@ from marketdata.vendors.market_flow import (
     EastmoneyMarginVendor,
     EastmoneyShareholdersVendor,
 )
+from marketdata.vendors.official_market_flow import (
+    OfficialDragonTigerVendor,
+    OfficialMarginVendor,
+)
 from marketdata.vendors.news import (
+    CninfoAnnNewsVendor,
     EastmoneyAnnNewsVendor,
     EastmoneyStockNewsVendor,
+    SzseAnnNewsVendor,
     XueqiuNewsVendor,
 )
 from marketdata.vendors.northbound import HexinNorthboundVendor
@@ -69,6 +76,7 @@ VENDOR_CLASSES_BY_TYPE: dict[str, dict[str, type]] = {
         "eastmoney": EastmoneyKlineVendor,
         "ths": ThsKlineVendor,
         "yahoo": YahooKlineVendor,
+        "sse": SseDailyKlineVendor,
     },
     "capital_flow": {
         "eastmoney": EastmoneyCapitalFlowVendor,
@@ -115,12 +123,16 @@ VENDOR_CLASSES_BY_TYPE: dict[str, dict[str, type]] = {
         "xueqiu": XueqiuNewsVendor,
         "eastmoney_news": EastmoneyStockNewsVendor,
         "eastmoney": EastmoneyAnnNewsVendor,
+        "szse": SzseAnnNewsVendor,
+        "cninfo": CninfoAnnNewsVendor,
     },
     "dragon_tiger": {
         "eastmoney": EastmoneyDragonTigerVendor,
+        "official_lhb": OfficialDragonTigerVendor,
     },
     "margin": {
         "eastmoney": EastmoneyMarginVendor,
+        "official_margin": OfficialMarginVendor,
     },
     "shareholders": {
         "eastmoney": EastmoneyShareholdersVendor,

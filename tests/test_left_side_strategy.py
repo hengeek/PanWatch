@@ -8,8 +8,9 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from src.modules.strategy.left_side import backtesting, rankings, workflows
+from src.modules.strategy.left_side import backtesting, notifications, rankings, workflows
 from src.platform.persistence.database import Base
+from src.platform.persistence.models import LeftSideAIReport, LeftSideExperimentEquitySnapshot, LeftSideExperimentPosition, LeftSideExperimentTrade, NotifyChannel
 from src.platform.persistence.models import LeftSideRankingItem, LeftSideRankingSnapshot
 from src.platform.persistence.models import LeftSideCandidateReview, LeftSideConditionalPlan, PaperTradingTrade
 
@@ -864,6 +865,9 @@ def test_independent_simulation_replays_entry_and_fixed_target_without_old_paper
             "valid_until": "2026-12-31",
         }, "tester")
         plan = workflows.approve_plan(db, plan["id"], {"expected_version": plan["version"]}, "tester")
+        approved_plan = db.get(LeftSideConditionalPlan, plan["id"])
+        approved_plan.approved_at = datetime(2026, 1, 1)
+        db.commit()
         account = workflows.create_experiment_account(db, {
             "name": "fixture account",
             "starting_cash": 100000,
@@ -877,6 +881,8 @@ def test_independent_simulation_replays_entry_and_fixed_target_without_old_paper
             SimpleNamespace(date="2026-01-02", open=10.0, high=10.2, low=9.9, close=10.1),
             SimpleNamespace(date="2026-01-05", open=10.1, high=10.4, low=10.0, close=10.3),
         ])
+        latest_day = {"value": "2026-01-02"}
+        monkeypatch.setattr(workflows, "latest_completed_trading_day", lambda _market: latest_day["value"])
         class Provider:
             def fundamentals(self, symbols, market):
                 return [SimpleNamespace(pe_ttm=12.0, source="tencent")]
@@ -890,13 +896,342 @@ def test_independent_simulation_replays_entry_and_fixed_target_without_old_paper
         entry = workflows.run_experiment_day(db, account["id"], "tester", [plan["id"]])
         assert entry["trades_created"] == 1
         assert entry["take_profit_exits"] == []
-        exit_result = workflows.run_experiment_day(db, account["id"], "tester", [plan["id"]])
+        latest_day["value"] = "2026-01-05"
+        exit_result = workflows.run_experiment_day(db, account["id"], "tester", [])
         assert exit_result["trades_created"] == 1
         assert exit_result["take_profit_exits"] == [item.symbol]
         ledger = workflows.account_trades(db, account["id"], "tester")
         assert [trade["side"] for trade in reversed(ledger["trades"])] == ["buy", "sell"]
         assert ledger["account"]["cash"] == pytest.approx(100150)
         assert db.query(PaperTradingTrade).count() == 0
+
+
+def test_auto_simulation_buys_only_scores_over_90_without_plan_approval(monkeypatch):
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        snapshot = LeftSideRankingSnapshot(
+            id="snapshot-auto-sim",
+            status="succeeded",
+            phase="published",
+            signal_date="2026-01-05",
+            coverage_status="verified",
+        )
+        at_threshold = LeftSideRankingItem(
+            snapshot_id=snapshot.id,
+            symbol="600000",
+            name="刚好90分",
+            signal_date="2026-01-05",
+            signal_close=10.0,
+            pe_ttm=12.0,
+            pe_source="tencent",
+            risk_status="verified",
+        )
+        above_threshold = LeftSideRankingItem(
+            snapshot_id=snapshot.id,
+            symbol="600001",
+            name="超过90分",
+            signal_date="2026-01-05",
+            signal_close=10.0,
+            pe_ttm=12.0,
+            pe_source="tencent",
+            risk_status="verified",
+        )
+        report = LeftSideAIReport(
+            id="report-auto-sim",
+            snapshot_id=snapshot.id,
+            status="succeeded",
+            report_version="left-side-ai-v6",
+            prompt_version=workflows._AI_REPORT_PROMPT_VERSION,
+            input_fingerprint="auto-simulation-fixture",
+            input_symbols=[at_threshold.symbol, above_threshold.symbol],
+            report={"candidate_scores": [
+                {"symbol": at_threshold.symbol, "name": at_threshold.name, "total_score": 90},
+                {"symbol": above_threshold.symbol, "name": above_threshold.name, "total_score": 92},
+            ]},
+            validation_status="passed",
+        )
+        db.add_all([snapshot, at_threshold, above_threshold, report])
+        db.commit()
+        account = workflows.create_experiment_account(db, {
+            "name": "automatic fixture",
+            "starting_cash": 100000,
+            "commission_rate": 0,
+            "minimum_commission": 0,
+            "stamp_tax_rate": 0,
+            "transfer_fee_rate": 0,
+        }, "tester")
+        account_row = db.get(workflows.LeftSideExperimentAccount, account["id"])
+        account_row.created_at = datetime(2026, 1, 5)
+        db.commit()
+
+        monkeypatch.setattr(workflows, "latest_completed_trading_day", lambda _market: "2026-01-06")
+        monkeypatch.setattr(workflows, "_latest_bars", lambda symbol: [
+            SimpleNamespace(date="2026-01-06", open=10.0, high=10.2, low=9.9, close=10.1, source="fixture")
+        ])
+        monkeypatch.setattr(rankings, "visible_ranking_query", lambda _db, _snapshot_id: ([], []))
+
+        def risk_gate(_db, snapshot_id, symbol, *, require_approval=True):
+            assert snapshot_id == snapshot.id
+            assert require_approval is False
+            item = db.query(LeftSideRankingItem).filter_by(snapshot_id=snapshot_id, symbol=symbol).one()
+            return SimpleNamespace(financial_data={"industry_group": "software"}, review_status="needs_review"), item
+
+        monkeypatch.setattr(workflows, "_review_gate", risk_gate)
+        result = workflows.run_auto_experiment_day(db, account["id"], "tester")
+
+        trades = db.query(LeftSideExperimentTrade).filter_by(account_id=account["id"]).all()
+        assert result["signal_summary"]["scored_candidates"] == 2
+        assert result["signal_summary"]["score_qualified_candidates"] == 1
+        assert result["signal_summary"]["risk_qualified_candidates"] == 1
+        assert result["buys_created"] == 1
+        assert [(trade.symbol, trade.side, trade.plan_id) for trade in trades] == [(above_threshold.symbol, "buy", None)]
+        assert trades[0].quantity == 500
+        assert trades[0].gross_amount <= 5000
+
+
+def test_auto_simulation_creates_cash_nav_baseline_when_no_candidate_qualifies(monkeypatch):
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        account = workflows.create_experiment_account(db, {
+            "name": "cash baseline fixture",
+            "starting_cash": 100000,
+            "commission_rate": 0,
+            "minimum_commission": 0,
+            "stamp_tax_rate": 0,
+            "transfer_fee_rate": 0,
+        }, "tester")
+        account_row = db.get(workflows.LeftSideExperimentAccount, account["id"])
+        account_row.created_at = datetime(2026, 12, 16)
+        db.commit()
+        monkeypatch.setattr(workflows, "latest_completed_trading_day", lambda _market: "2026-12-16")
+
+        result = workflows.run_auto_experiment_day(db, account["id"], "tester")
+        snapshot = db.query(LeftSideExperimentEquitySnapshot).filter_by(account_id=account["id"]).one()
+        ledger = workflows.account_trades(db, account["id"], "tester")
+
+        assert result["buys_created"] == 0
+        assert result["signal_summary"]["score_qualified_candidates"] == 0
+        assert snapshot.trading_date == "2026-12-16"
+        assert snapshot.total_equity == pytest.approx(100000)
+        assert snapshot.valuation_complete is True
+        assert ledger["valuation"]["max_drawdown_pct"] == 0
+        assert ledger["valuation"]["drawdown_snapshot_count"] == 1
+
+
+def test_live_pe_addition_uses_current_quote_and_executes_only_once(monkeypatch):
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        account = workflows.create_experiment_account(db, {
+            "name": "live PE add fixture",
+            "starting_cash": 100000,
+            "commission_rate": 0.0003,
+            "minimum_commission": 5,
+            "stamp_tax_rate": 0.001,
+            "transfer_fee_rate": 0.00001,
+        }, "tester")
+        account_row = db.get(workflows.LeftSideExperimentAccount, account["id"])
+        account_row.status = "active"
+        position = LeftSideExperimentPosition(
+            account_id=account_row.id,
+            symbol="600000",
+            name="实时估值测试",
+            industry="banking",
+            status="open",
+            quantity=500,
+            entry_price=10,
+            entry_fee=5,
+            take_profit_price=10.3,
+            strategy_version="left-side-auto-v1|snapshot=snapshot-pe-add",
+            opened_at=datetime(2026, 12, 17),
+        )
+        db.add(position)
+        db.commit()
+
+        quote = {
+            "symbol": "600000",
+            "current_price": 8.9,
+            "pe_ratio": 10.5,
+            "quote_date": "2026-12-18",
+            "source_timestamp": "2026-12-18T01:59:00+00:00",
+            "source": "tencent",
+        }
+        monkeypatch.setattr(
+            "src.platform.marketdata.marketdata_client.md_quote_rows",
+            lambda symbols, market: [quote] if symbols == ["600000"] and market == "CN" else [],
+        )
+        now = datetime(2026, 12, 18, 2, 0, tzinfo=timezone.utc)
+
+        result = workflows.monitor_live_experiment_additions(db, now=now)
+        refreshed_position = db.get(LeftSideExperimentPosition, position.id)
+        trades = db.query(LeftSideExperimentTrade).filter_by(position_id=position.id, side="buy").all()
+
+        assert result["trades_created"] == 1
+        assert result["quotes_checked"] == 1
+        assert len(trades) == 1
+        assert trades[0].reason == "automatic_live_pe_loss_add_once"
+        assert trades[0].price == pytest.approx(8.9)
+        assert trades[0].quantity == 500
+        assert trades[0].quote_source == "tencent"
+        assert refreshed_position.quantity == 1000
+        assert refreshed_position.entry_price == pytest.approx(9.45)
+        assert refreshed_position.take_profit_price == pytest.approx(9.7335)
+
+        repeated = workflows.monitor_live_experiment_additions(db, now=now)
+        assert repeated["trades_created"] == 0
+        assert db.query(LeftSideExperimentTrade).filter_by(position_id=position.id, side="buy").count() == 1
+
+
+def test_live_pe_addition_requires_loss_strictly_greater_than_current_pe(monkeypatch):
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        account = workflows.create_experiment_account(db, {
+            "name": "live PE boundary fixture",
+            "starting_cash": 100000,
+            "commission_rate": 0,
+            "minimum_commission": 0,
+            "stamp_tax_rate": 0,
+            "transfer_fee_rate": 0,
+        }, "tester")
+        account_row = db.get(workflows.LeftSideExperimentAccount, account["id"])
+        account_row.status = "active"
+        position = LeftSideExperimentPosition(
+            account_id=account_row.id,
+            symbol="600000",
+            name="实时估值边界测试",
+            status="open",
+            quantity=500,
+            entry_price=10,
+            entry_fee=0,
+            take_profit_price=10.3,
+            strategy_version="left-side-auto-v1|snapshot=snapshot-pe-boundary",
+            opened_at=datetime(2026, 12, 17),
+        )
+        db.add(position)
+        db.commit()
+
+        quote = {
+            "symbol": "600000",
+            "current_price": 9.0,
+            "pe_ratio": 10.0,
+            "quote_date": "2026-12-18",
+            "source_timestamp": "2026-12-18T01:59:00+00:00",
+            "source": "tencent",
+        }
+        monkeypatch.setattr(
+            "src.platform.marketdata.marketdata_client.md_quote_rows",
+            lambda _symbols, _market: [quote],
+        )
+        result = workflows.monitor_live_experiment_additions(
+            db,
+            now=datetime(2026, 12, 18, 2, 0, tzinfo=timezone.utc),
+        )
+
+        assert result["trades_created"] == 0
+        assert db.query(LeftSideExperimentTrade).filter_by(position_id=position.id).count() == 0
+
+
+def test_reset_left_side_simulation_clears_only_selected_account_ledger():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        account = workflows.create_experiment_account(db, {
+            "name": "reset fixture",
+            "starting_cash": 100000,
+            "commission_rate": 0.0003,
+            "minimum_commission": 5,
+            "stamp_tax_rate": 0.001,
+            "transfer_fee_rate": 0.00001,
+        }, "tester")
+        row = db.get(workflows.LeftSideExperimentAccount, account["id"])
+        row.status = "paused"
+        row.cash = 95000
+        row.last_simulated_date = "2026-01-06"
+        row.config = {**row.config, "left_side_notifications": {"enabled": True, "channel_ids": [1]}}
+        position = LeftSideExperimentPosition(
+            account_id=row.id,
+            symbol="600000",
+            name="fixture",
+            industry="banking",
+            status="open",
+            quantity=500,
+            entry_price=10,
+            entry_fee=5,
+            take_profit_price=10.3,
+            opened_at=datetime(2026, 1, 6),
+        )
+        db.add(position)
+        db.flush()
+        db.add_all([
+            LeftSideExperimentTrade(
+                account_id=row.id,
+                position_id=position.id,
+                symbol="600000",
+                side="buy",
+                quantity=500,
+                price=10,
+                gross_amount=5000,
+                fees=5,
+                reason="fixture",
+                idempotency_key="reset-fixture-buy",
+            ),
+            LeftSideExperimentEquitySnapshot(
+                account_id=row.id,
+                trading_date="2026-01-06",
+                cash=95000,
+                market_value=5000,
+                total_equity=100000,
+                valuation_complete=True,
+            ),
+        ])
+        db.commit()
+
+        result = workflows.reset_experiment_account(db, row.id, "tester")
+        assert result["ok"] is True
+        assert result["account"]["cash"] == pytest.approx(100000)
+        assert result["account"]["last_simulated_date"] == ""
+        assert result["account"]["status"] == "paused"
+        assert result["account"]["config"]["left_side_notifications"] == {"enabled": True, "channel_ids": [1]}
+        assert db.query(LeftSideExperimentPosition).filter_by(account_id=row.id).count() == 0
+        assert db.query(LeftSideExperimentTrade).filter_by(account_id=row.id).count() == 0
+        assert db.query(LeftSideExperimentEquitySnapshot).filter_by(account_id=row.id).count() == 0
+
+
+def test_left_side_notification_preferences_are_account_scoped_and_validate_channels():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        account = workflows.create_experiment_account(db, {
+            "name": "notify fixture",
+            "starting_cash": 100000,
+            "commission_rate": 0,
+            "minimum_commission": 0,
+            "stamp_tax_rate": 0,
+            "transfer_fee_rate": 0,
+        }, "tester")
+        with pytest.raises(ValueError, match="通知渠道或设置一个系统默认渠道"):
+            notifications.update_settings(db, account["id"], "tester", enabled=True, channel_ids=[])
+        channel = NotifyChannel(name="fixture channel", type="bark", config={}, enabled=True, is_default=True)
+        db.add(channel)
+        db.commit()
+
+        saved = notifications.update_settings(
+            db,
+            account["id"],
+            "tester",
+            enabled=True,
+            channel_ids=[channel.id, channel.id],
+        )
+        assert saved["enabled"] is True
+        assert saved["channel_ids"] == [channel.id]
+        assert [item["id"] for item in saved["channels"]] == [channel.id]
+        with pytest.raises(ValueError, match="不存在或已停用"):
+            notifications.update_settings(db, account["id"], "tester", enabled=True, channel_ids=[999])
+        with pytest.raises(ValueError, match="模拟账户不存在"):
+            notifications.get_settings(db, account["id"], "other-user")
 
 
 def _seed_backtest(db, *, hold_past_target: bool = False):
@@ -1160,7 +1495,7 @@ def test_collect_risk_verification_sets_status_per_symbol(monkeypatch):
             "security_trading_status": trading,
         }
 
-    def fake_verify(symbol, signal_date, observed_pe, observed_source):
+    def fake_verify(symbol, signal_date, observed_pe, observed_source, *, security_status_record=None, security_status_error=""):
         if symbol == "600001":
             return {"patch": make_patch(pe_status="conflict"), "checks": [{"key": "pe", "status": "conflict", "message": "偏差"}], "checked_at": "2026-11-12T10:00:00", "source": "BaoStock"}
         if symbol == "600002":

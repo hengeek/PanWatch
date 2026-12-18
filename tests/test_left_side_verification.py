@@ -108,14 +108,14 @@ def test_baostock_failure_falls_back_to_eastmoney_pe_only(monkeypatch):
     monkeypatch.setattr(v, '_query_isolated', lambda *a: (_ for _ in ()).throw(RuntimeError('blocked')))
     monkeypatch.setattr(v, '_fallback_pe_value', lambda *a: {'pe': 20.02, 'source': 'eastmoney'})
     r = v.verify_candidate('600519', '2026-11-09', 20.0, 'tencent', today=date(2026, 11, 10))
-    assert r['source'] == 'Eastmoney'
+    assert r['source'] == 'Eastmoney (PE)'
     assert r['patch']['pe_status'] == 'verified'
     assert r['patch']['pe_verified_value'] == 20.02
     assert r['patch']['security_status'] == 'unknown'
     assert r['patch']['security_trading_status'] == 'unknown'
     from src.modules.strategy.left_side.verification import summarize_risk_status
     assert summarize_risk_status(r['patch']) == 'unknown'
-    assert [c['key'] for c in r['checks']] == ['pe', 'security']
+    assert [c['key'] for c in r['checks']] == ['pe', 'security', 'trading']
 
 
 def test_fallback_conflict_and_failure_paths(monkeypatch):

@@ -9,9 +9,11 @@ describe('route page loaders', () => {
       'dashboard',
       'gettingStarted',
       'stocks',
-      'opportunities',
+      'opportunityCenter',
+      'opportunityStockAnalysis',
       'paperTrading',
-      'leftSide',
+      'paperTradingLayout',
+      'leftSidePaperTrading',
       'assistant',
       'alerts',
       'agents',
@@ -36,7 +38,9 @@ describe('route page loaders', () => {
     expect(resolveRouteKey('/getting-started')).toBe('gettingStarted')
   })
 
-  it('resolves the isolated left-side strategy workspace', () => {
-    expect(resolveRouteKey('/strategy-lab')).toBe('leftSide')
+  it('resolves the opportunity alias and both paper-trading views', () => {
+    expect(resolveRouteKey('/strategy-lab')).toBe('opportunityCenter')
+    expect(resolveRouteKey('/paper-trading/market')).toBe('paperTrading')
+    expect(resolveRouteKey('/paper-trading/left-side')).toBe('paperTrading')
   })
 })

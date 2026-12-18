@@ -124,6 +124,9 @@ export interface ToolkitHit {
 export interface ProgressResponse {
   trace_id: string
   status: 'not_found' | 'running' | 'success' | 'failed' | 'stale'
+  completion?: string | null
+  result_status?: string | null
+  research_reason?: string | null
   current_stage?: string | null
   completed_stages: string[]
   started_at?: string | null

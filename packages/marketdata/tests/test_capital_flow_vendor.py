@@ -23,6 +23,7 @@ def test_capital_flow_parses(monkeypatch):
     assert cf.big_net_inflow == 2000.0
     assert cf.mid_net_inflow == 1500.0
     assert cf.small_net_inflow == 1000.0
+    assert cf.date == "2026-07-01" and cf.source == "eastmoney"
     # 5日主力净流入 = 最后5条(此处仅2条)主力净额之和
     assert cf.main_net_5d == 6000.0
 
@@ -58,10 +59,11 @@ def test_sina_capital_flow_parses(monkeypatch):
     assert cf.main_net_inflow == 676276059.33
     assert cf.main_net_inflow_pct == 0.113842
     assert cf.super_net_inflow == 481207077.70
-    # 该端点无大/中/小单细分,与东财同形填 0.0
-    assert cf.big_net_inflow == 0.0
-    assert cf.mid_net_inflow == 0.0
-    assert cf.small_net_inflow == 0.0
+    # 该端点无大/中/小单细分,缺项保持 None,不冒充零值
+    assert cf.big_net_inflow is None
+    assert cf.mid_net_inflow is None
+    assert cf.small_net_inflow is None
+    assert cf.date == "2026-07-16" and cf.source == "sina"
     # 5日主力净流入 = 最近5条(此处仅3条)主力净额之和
     assert cf.main_net_5d == 676276059.33 + 1954209782.67 + (-21918498.13)
 

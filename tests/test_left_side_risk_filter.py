@@ -34,7 +34,7 @@ def test_filter_applies_before_top30_and_pagination_across_boards_and_snapshots(
         db.add(LeftSideCandidateReview(snapshot_id='new',symbol='000001',name='金科股份',updated_at=datetime(2026,11,10)))
         db.commit()
         for board, (_, direction) in rankings.BOARDS.items():
-            result=get_rankings(board=board,snapshot_id='new',offset=0,limit=30,db=db)
+            result=get_rankings(board=board,snapshot_id='new',offset=0,limit=30,symbol='',db=db)
             assert result['total']==32
             assert len(result['items'])==30
             expected = [f'{index:06}' for index in range(2, 34)]
@@ -54,7 +54,7 @@ def test_filter_applies_before_top30_and_pagination_across_boards_and_snapshots(
         assert serialized['report']['candidate_scores']==[{'symbol':'000002','name':'','total_score':60}]
         assert serialized['report']['today_buy_list']==[]
         assert raw['today_buy_list']==[{'symbol':'000001'}]
-        last=get_rankings(board='low_60',snapshot_id='new',offset=30,limit=30,db=db)
+        last=get_rankings(board='low_60',snapshot_id='new',offset=30,limit=30,symbol='',db=db)
         assert [x['symbol'] for x in last['items']]==['000032','000033']
         row=db.query(LeftSideCandidateReview).filter_by(snapshot_id='new',symbol='000001').one()
         row.event_status='clear';row.updated_at=datetime(2026,11,11);db.commit()

@@ -197,6 +197,23 @@ export interface LeftSideFinancialPrefill {
   cross_check: Record<string, unknown>
 }
 
+export type LeftSideScoreDimensionKey = 'low_position_score' | 'earnings_score' | 'trend_flow_score' | 'risk_safety_score'
+
+export interface LeftSideScoreDataBasisDimension {
+  sources: string[]
+  available_fields: string[]
+  missing_fields: string[]
+  not_provided_fields: string[]
+}
+
+export type LeftSideScoreDataBasis = Partial<Record<LeftSideScoreDimensionKey, LeftSideScoreDataBasisDimension>>
+
+export interface LeftSideAICandidateScore extends Record<string, unknown> {
+  symbol?: string
+  score_data_basis?: LeftSideScoreDataBasis
+  score_data_basis_mode?: 'report_time' | 'current_state' | 'unavailable'
+}
+
 export interface LeftSideAIReport {
   report_id: string
   snapshot_id: string
@@ -206,7 +223,7 @@ export interface LeftSideAIReport {
   input_fingerprint: string
   input_symbols: string[]
   model_label: string
-  report: Record<string, unknown>
+  report: Record<string, unknown> & { candidate_scores?: LeftSideAICandidateScore[] }
   usage: Record<string, unknown>
   validation_status: string
   validation_errors: string[]
@@ -233,6 +250,8 @@ export interface LeftSidePlan {
   parameters: Record<string, unknown>
   approval_note: string
   version: number
+  created_at?: string
+  approved_at?: string
 }
 
 export interface LeftSideExperimentAccount {
@@ -244,7 +263,104 @@ export interface LeftSideExperimentAccount {
   held_cost: number
   realized_pnl: number
   open_positions: number
+  last_simulated_date: string
+  starting_cash_editable: boolean
+  /** Legacy response field; retained as optional for older servers. */
+  starting_cash_locked?: boolean
   config: Record<string, unknown>
+  created_at?: string
+}
+
+export interface LeftSideNotificationChannel {
+  id: number
+  name: string
+  type: string
+  is_default: boolean
+}
+
+export interface LeftSideNotificationSettings {
+  enabled: boolean
+  channel_ids: number[]
+  channels: LeftSideNotificationChannel[]
+}
+
+export interface LeftSideExperimentPosition {
+  id: number
+  symbol: string
+  name: string
+  industry: string
+  status: 'open' | 'closed' | string
+  quantity: number
+  entry_price: number
+  entry_fee: number
+  take_profit_price: number
+  mark_price: number | null
+  mark_date: string
+  market_value: number | null
+  unrealized_pnl: number | null
+  holding_days: number
+  opened_at: string
+  closed_at: string | null
+  exit_price: number | null
+  exit_fee: number | null
+  realized_pnl: number | null
+}
+
+export interface LeftSideExperimentTrade {
+  id: number
+  symbol: string
+  side: 'buy' | 'sell' | string
+  quantity: number
+  price: number
+  gross_amount: number
+  fees: number
+  reason: string
+  quote_source: string
+  quote_time: string
+  created_at: string
+}
+
+export interface LeftSideExperimentAccountDetail {
+  account: LeftSideExperimentAccount
+  valuation: {
+    market_value: number | null
+    total_equity: number | null
+    unrealized_pnl: number | null
+    total_pnl: number | null
+    valuation_complete: boolean
+    as_of: string
+    latest_complete_date: string
+    missing_symbols: string[]
+    max_drawdown_pct: number | null
+    drawdown_snapshot_count: number
+    drawdown_incomplete_count: number
+    drawdown_from: string
+    drawdown_as_of: string
+  }
+  positions: LeftSideExperimentPosition[]
+  trades: LeftSideExperimentTrade[]
+}
+
+export interface LeftSideExperimentRunResult {
+  account: LeftSideExperimentAccount
+  trades_created: number
+  buys_created: number
+  sells_created: number
+  take_profit_exits: string[]
+  skipped: Array<{ symbol: string; reason: string }>
+  processed_from: string
+  processed_to: string
+  last_simulated_date: string
+  replay_complete: boolean
+  data_errors: Array<{ symbol: string; reason: string }>
+  signal_summary?: {
+    scored_candidates: number
+    score_qualified_candidates: number
+    risk_qualified_candidates: number
+    risk_blocked_candidates: number
+    before_account_start: number
+    not_yet_actionable: number
+  }
 }
 
 export interface LeftSideBacktestRun {
@@ -294,10 +410,28 @@ export const leftSideApi = {
   approvePlan: (planId: string, payload: Record<string, unknown>) => fetchAPI<LeftSidePlan>(`/strategy-lab/plans/${encodeURIComponent(planId)}/approve`, { method: 'POST', body: JSON.stringify(payload) }),
   cancelPlan: (planId: string, reason = '') => fetchAPI<LeftSidePlan>(`/strategy-lab/plans/${encodeURIComponent(planId)}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) }),
   accounts: () => fetchAPI<{ items: LeftSideExperimentAccount[] }>('/strategy-lab/simulation/accounts'),
-  createAccount: (payload: Record<string, unknown>) => fetchAPI<LeftSideExperimentAccount>('/strategy-lab/simulation/accounts', { method: 'POST', body: JSON.stringify(payload) }),
+  createAccount: (payload: {
+    name: string
+    starting_cash: number
+    commission_rate: number
+    minimum_commission: number
+    stamp_tax_rate: number
+    transfer_fee_rate: number
+  }) => fetchAPI<LeftSideExperimentAccount>('/strategy-lab/simulation/accounts', { method: 'POST', body: JSON.stringify(payload) }),
+  updateAccountSettings: (accountId: string, payload: {
+    starting_cash: number
+    commission_rate: number
+    minimum_commission: number
+    stamp_tax_rate: number
+    transfer_fee_rate: number
+  }) => fetchAPI<LeftSideExperimentAccount>(`/strategy-lab/simulation/accounts/${encodeURIComponent(accountId)}/settings`, { method: 'PUT', body: JSON.stringify(payload) }),
   setAccountStatus: (accountId: string, status: 'active' | 'paused') => fetchAPI<LeftSideExperimentAccount>(`/strategy-lab/simulation/accounts/${encodeURIComponent(accountId)}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
-  account: (accountId: string) => fetchAPI<Record<string, unknown>>(`/strategy-lab/simulation/accounts/${encodeURIComponent(accountId)}`),
-  runSimulation: (accountId: string, planIds: string[]) => fetchAPI<Record<string, unknown>>(`/strategy-lab/simulation/accounts/${encodeURIComponent(accountId)}/run`, { method: 'POST', body: JSON.stringify({ plan_ids: planIds }) }),
+  resetAccount: (accountId: string) => fetchAPI<{ ok: boolean; account: LeftSideExperimentAccount }>(`/strategy-lab/simulation/accounts/${encodeURIComponent(accountId)}/reset`, { method: 'POST', body: JSON.stringify({}) }),
+  notificationSettings: (accountId: string) => fetchAPI<LeftSideNotificationSettings>(`/strategy-lab/simulation/accounts/${encodeURIComponent(accountId)}/notifications`),
+  updateNotificationSettings: (accountId: string, payload: Pick<LeftSideNotificationSettings, 'enabled' | 'channel_ids'>) => fetchAPI<LeftSideNotificationSettings>(`/strategy-lab/simulation/accounts/${encodeURIComponent(accountId)}/notifications`, { method: 'PUT', body: JSON.stringify(payload) }),
+  testNotification: (accountId: string) => fetchAPI<{ ok: boolean }>(`/strategy-lab/simulation/accounts/${encodeURIComponent(accountId)}/notifications/test`, { method: 'POST', body: JSON.stringify({}) }),
+  account: (accountId: string) => fetchAPI<LeftSideExperimentAccountDetail>(`/strategy-lab/simulation/accounts/${encodeURIComponent(accountId)}`),
+  runAutomaticSimulation: (accountId: string) => fetchAPI<LeftSideExperimentRunResult>(`/strategy-lab/simulation/accounts/${encodeURIComponent(accountId)}/run-auto`, { method: 'POST', body: JSON.stringify({}) }),
   backtestReadiness: (snapshotIds: string[]) => fetchAPI<{ ready: boolean; snapshot_count: number; dates: string[]; issues: string[] }>('/strategy-lab/backtests/readiness', { method: 'POST', body: JSON.stringify({ snapshot_ids: snapshotIds }) }),
   runBacktest: (payload: Record<string, unknown>) => fetchAPI<LeftSideBacktestRun>('/strategy-lab/backtests/run', { method: 'POST', body: JSON.stringify(payload) }),
   backtests: (limit = 20) => fetchAPI<{ items: LeftSideBacktestRun[] }>(`/strategy-lab/backtests?limit=${limit}`),

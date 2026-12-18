@@ -320,7 +320,8 @@ def test_gateway_allows_provider_managed_output_and_negotiates_recovery_capacity
     reply = asyncio.run(ResearchModelGateway(client).complete(role='technical', messages=[], tools=[],
         schema={}, max_output_tokens=None if managed_output else 32768, timeout=None, before_attempt=permit))
     assert reply.model == 'provider-model'
-    assert all(o == {'max_retries': 0} for o in options)
+    assert all(o['max_retries'] == 0 for o in options)
+    assert all(isinstance(o.get('timeout'), httpx.Timeout) for o in options)
     assert len(permits) == len(sent) == (1 if managed_output else 3)
     if managed_output:
         assert 'max_tokens' not in sent[0] and 'max_completion_tokens' not in sent[0]

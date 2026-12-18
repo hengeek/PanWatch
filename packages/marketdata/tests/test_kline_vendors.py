@@ -118,3 +118,39 @@ def test_tencent_etf_kline_resolves_amex_and_caches_suffix(monkeypatch):
     assert len(vendor.fetch([Symbol.parse("SPY", "US")], {"days": 30})) == 10
     assert calls == ["usSPY.AM"]
     kv._US_SUFFIX_CACHE.clear()
+
+
+def test_sse_dayk_parses_and_trims(monkeypatch):
+    payload = {"code": "600519", "total": 3,
+               "kline": [[20261215, 10.0, 10.5, 9.8, 10.2, 12345, 12600000],
+                         [20261216, 10.2, 10.9, 10.1, 10.8, 15000, 16000000],
+                         [20261217, 10.8, 11.0, 10.7, 10.9, 16000, 17200000]]}
+    captured = {}
+
+    def fake_get(url, **kwargs):
+        captured.update(url=url, **kwargs)
+        return payload
+
+    monkeypatch.setattr(kv, "market_get", fake_get)
+    out = kv.SseDailyKlineVendor().fetch([Symbol.parse("600519", "CN")], {"days": 2})
+    assert len(out) == 2  # days=2 只保留最近两根
+    assert out[-1].date == "2026-12-17" and out[-1].close == 10.9
+    assert out[-1].volume == 16000
+    assert "yunhq.sse.com.cn" in captured["url"] and "/sh1/dayk/600519" in captured["url"]
+
+
+def test_sse_dayk_routes_sz_and_rejects_bj(monkeypatch):
+    urls = []
+    monkeypatch.setattr(kv, "market_get", lambda url, **k: urls.append(url) or {"kline": []})
+    kv.SseDailyKlineVendor().fetch([Symbol.parse("000001", "CN")], {"days": 5})
+    assert any("/sz1/dayk/000001" in u for u in urls)
+    # 北交所/新三板代码不发起请求
+    assert kv.SseDailyKlineVendor().fetch([Symbol.parse("920001", "CN")], {"days": 5}) == []
+    assert kv.SseDailyKlineVendor().fetch([Symbol.parse("AAPL", "US")], {"days": 5}) == []
+
+
+def test_sse_dayk_empty_or_bad_payload_returns_empty(monkeypatch):
+    monkeypatch.setattr(kv, "market_get", lambda url, **k: None)
+    assert kv.SseDailyKlineVendor().fetch([Symbol.parse("600519", "CN")], {"days": 5}) == []
+    monkeypatch.setattr(kv, "market_get", lambda url, **k: {"kline": "bad"})
+    assert kv.SseDailyKlineVendor().fetch([Symbol.parse("600519", "CN")], {"days": 5}) == []

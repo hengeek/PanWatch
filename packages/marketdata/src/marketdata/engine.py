@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 
 from marketdata.cache import TTLCache
 from marketdata.http import record_error
@@ -31,7 +32,14 @@ class Engine:
         self.cache = cache
         self.default_ttl = default_ttl
 
-    def fetch(self, req: Request, *, cache_ttl_sec: float | None = None, min_count: int = 1) -> Response:
+    def fetch(
+        self,
+        req: Request,
+        *,
+        cache_ttl_sec: float | None = None,
+        min_count: int = 1,
+        validate: Callable[[list], str | None] | None = None,
+    ) -> Response:
         key = req.cache_key(self.datatype)
         cached = self.cache.get(key)
         if cached is not None:
@@ -74,6 +82,32 @@ class Engine:
 
             latency = int((time.monotonic() - t0) * 1000)
             if data:
+                rejection = ""
+                if validate is not None:
+                    try:
+                        rejection = str(validate(data) or "").strip()
+                    except Exception as exc:
+                        rejection = f"response validation raised {type(exc).__name__}: {exc}"
+                if rejection:
+                    self.metrics.record(
+                        vendor=src.vendor,
+                        datatype=self.datatype,
+                        market=market,
+                        ok=False,
+                        count=len(data),
+                        latency_ms=latency,
+                        error=f"rejected: {rejection}",
+                    )
+                    last_err = rejection
+                    provider_errors.append(f"{src.vendor}: rejected response: {rejection}")
+                    logger.info(
+                        "[marketdata/%s] vendor=%s response rejected: %s",
+                        self.datatype,
+                        src.vendor,
+                        rejection,
+                    )
+                    continue
+
                 self.metrics.record(vendor=src.vendor, datatype=self.datatype, market=market,
                                     ok=True, count=len(data), latency_ms=latency)
                 resp = Response(

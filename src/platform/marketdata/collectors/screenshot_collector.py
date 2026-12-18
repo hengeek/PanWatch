@@ -200,14 +200,21 @@ class ScreenshotCollector:
         # 等待页面加载
         await page.wait_for_timeout(1000)
 
-        # 关闭所有可能的弹窗
-        await self._close_xueqiu_popups(page)
-
-        # 等待图表加载
+        # 等待图表加载;若已出现(无弹窗遮挡)则跳过弹窗关闭循环,节省每轮 500-800ms 的探测耗时
+        chart_ready = False
         try:
             await page.wait_for_selector(".stock-chart", timeout=10000)
+            chart_ready = True
         except Exception:
             pass
+
+        if not chart_ready:
+            # 关闭所有可能的弹窗后重试等待
+            await self._close_xueqiu_popups(page)
+            try:
+                await page.wait_for_selector(".stock-chart", timeout=10000)
+            except Exception:
+                pass
 
         # 切换到日K（默认是分时图）
         await self._switch_to_daily_kline(page)
@@ -272,8 +279,8 @@ class ScreenshotCollector:
 
     async def _close_xueqiu_popups(self, page):
         """关闭雪球所有弹窗"""
-        # 多次尝试关闭各种弹窗
-        for _ in range(5):
+        # 多次尝试关闭各种弹窗;单轮内尽快退出,避免探测超时(每轮最多 ~1.3s)
+        for _ in range(3):
             closed = False
 
             # 1. 关闭登录弹窗（点击"跳过"）
@@ -281,7 +288,7 @@ class ScreenshotCollector:
                 skip_btn = await page.query_selector('text="跳过"')
                 if skip_btn and await skip_btn.is_visible():
                     await skip_btn.click()
-                    await page.wait_for_timeout(500)
+                    await page.wait_for_timeout(300)
                     logger.debug("已关闭登录弹窗")
                     closed = True
             except Exception:
@@ -310,7 +317,7 @@ class ScreenshotCollector:
             # 3. 按 ESC 键
             try:
                 await page.keyboard.press("Escape")
-                await page.wait_for_timeout(300)
+                await page.wait_for_timeout(200)
             except Exception:
                 pass
 
@@ -319,14 +326,14 @@ class ScreenshotCollector:
                 mask = await page.query_selector('.modal-mask, .overlay, [class*="mask"]')
                 if mask and await mask.is_visible():
                     await mask.click()
-                    await page.wait_for_timeout(500)
+                    await page.wait_for_timeout(300)
                     closed = True
             except Exception:
                 pass
 
             if not closed:
                 break
-            await page.wait_for_timeout(300)
+            await page.wait_for_timeout(200)
 
     async def _switch_to_daily_kline(self, page):
         """雪球切换到日K线图"""

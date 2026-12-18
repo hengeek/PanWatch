@@ -1,5 +1,6 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { paperTradingApi, type PaperTradingPositionItem } from '@panwatch/api'
 import PaperTradingPage from '@/pages/PaperTrading'
@@ -35,8 +36,12 @@ beforeEach(async () => {
 })
 afterEach(cleanup)
 
+function renderPaperTrading() {
+  return render(<MemoryRouter><MarketColorProvider><PaperTradingPage /></MarketColorProvider></MemoryRouter>)
+}
+
 it('explains the lock and prevents same-day UI sells while allowing settled sells', async () => {
-  render(<MarketColorProvider><PaperTradingPage /></MarketColorProvider>)
+  renderPaperTrading()
   const row = (await screen.findByText('今日买入')).closest('tr')!
   const button = within(row).getByRole('button', { name: '平仓' }) as HTMLButtonElement
   expect(button.disabled).toBe(true)
@@ -49,7 +54,7 @@ it('explains the lock and prevents same-day UI sells while allowing settled sell
 })
 
 it('refreshes settlement availability from the server on a new trading date', async () => {
-  render(<MarketColorProvider><PaperTradingPage /></MarketColorProvider>)
+  renderPaperTrading()
   await screen.findByText('今日买入')
   vi.mocked(paperTradingApi.listPositions).mockResolvedValue([{ ...locked, sellable_quantity: 100, sell_block_reason: null }])
   await userEvent.click(screen.getByRole('button', { name: '刷新' }))
@@ -60,7 +65,7 @@ it('refreshes settlement availability from the server on a new trading date', as
 
 it('shows the specific server error if settlement changes before the close request', async () => {
   vi.mocked(paperTradingApi.closePosition).mockRejectedValue(new Error('A 股实行 T+1'))
-  render(<MarketColorProvider><PaperTradingPage /></MarketColorProvider>)
+  renderPaperTrading()
   const row = (await screen.findByText('昨日买入')).closest('tr')!
   await userEvent.click(within(row).getByRole('button', { name: '平仓' }))
   expect(toast).toHaveBeenCalledWith('A 股实行 T+1', 'error')
@@ -68,6 +73,6 @@ it('shows the specific server error if settlement changes before the close reque
 
 it('explains the lock in English', async () => {
   await i18n.changeLanguage('en-US')
-  render(<MarketColorProvider><PaperTradingPage /></MarketColorProvider>)
+  renderPaperTrading()
   expect(await screen.findByText('T+1: bought today; sell from the next trading day')).toBeTruthy()
 })

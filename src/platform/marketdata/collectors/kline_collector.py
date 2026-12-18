@@ -107,6 +107,13 @@ def _cache_store(cache_key: str, fetched_at: float, bars: list["KlineData"]) -> 
             _KLINE_CACHE.pop(stale_key, None)
 
 
+def _contains_required_date(bars: list["KlineData"], required_date: str | None) -> bool:
+    if not required_date:
+        return True
+    expected = str(required_date).strip()[:10].replace("/", "-")
+    return any(str(getattr(bar, "date", "") or "").strip()[:10].replace("/", "-") == expected for bar in bars)
+
+
 def get_index_klines(index_code: str, market: MarketCode, days: int = 120) -> list[KlineData]:
     """取大盘/指数日K:走 marketdata 包 index_klines(INDEX_SECID 显式映射,未映射如美股指数
     → 空列表,fail-soft;见 packages/marketdata/src/marketdata/client.py)。
@@ -132,6 +139,7 @@ class KlineData:
     high: float
     low: float
     volume: float
+    source: str = ""
 
 
 @dataclass
@@ -424,7 +432,14 @@ class KlineCollector:
     def __init__(self, market: MarketCode):
         self.market = market
 
-    def get_klines(self, symbol: str, days: int = 60) -> list[KlineData]:
+    def get_klines(
+        self,
+        symbol: str,
+        days: int = 60,
+        *,
+        required_date: str | None = None,
+        retry_missing: bool = False,
+    ) -> list[KlineData]:
         """获取日K线数据。
 
         正缓存(按市场状态 TTL)+ 同标的并发合并(只联网一次)+ 失败负缓存
@@ -440,24 +455,34 @@ class KlineCollector:
             minimum_available = 1
 
         # 1) 快路径:命中新鲜正缓存,无需加锁
-        hit = self._cache_hit(cache_key, need, minimum_available=minimum_available)
+        hit = self._cache_hit(
+            cache_key, need, minimum_available=minimum_available, required_date=required_date
+        )
         if hit is not None:
             return hit
 
         # 2) 同标的并发合并:仅一个线程实际联网,其余等待后复用结果
         with _get_fetch_lock(cache_key):
-            hit = self._cache_hit(cache_key, need, minimum_available=minimum_available)
+            hit = self._cache_hit(
+                cache_key, need, minimum_available=minimum_available, required_date=required_date
+            )
             if hit is not None:
                 return hit
 
             now = time.time()
             # 3) 负缓存:刚失败过的标的,冷却窗口内返回陈旧/空,不再联网
-            if now < _FAIL_UNTIL.get(cache_key, 0.0):
+            stale = _KLINE_CACHE.get(cache_key)
+            can_retry_incomplete = retry_missing and (
+                stale is None
+                or stale[1] < minimum_available
+                or not _contains_required_date(stale[2], required_date)
+            )
+            if now < _FAIL_UNTIL.get(cache_key, 0.0) and not can_retry_incomplete:
                 stale = _KLINE_CACHE.get(cache_key)
                 bars = stale[2] if stale else []
                 return bars[-need:] if len(bars) > need else bars
 
-            klines = self._fetch_all_sources(symbol, days)
+            klines = self._fetch_all_sources(symbol, days, required_date=required_date)
             if klines and len(klines) >= minimum_available:
                 # 成功且条数足够:固化正缓存并清除冷却标记
                 _cache_store(cache_key, now, list(klines))
@@ -472,7 +497,12 @@ class KlineCollector:
             return klines[-need:] if len(klines) > need else klines
 
     def _cache_hit(
-        self, cache_key: str, need: int, *, minimum_available: int | None = None
+        self,
+        cache_key: str,
+        need: int,
+        *,
+        minimum_available: int | None = None,
+        required_date: str | None = None,
     ) -> list[KlineData] | None:
         """命中新鲜正缓存(TTL 内且条数足够)则返回切片,否则 None。"""
         cached = _KLINE_CACHE.get(cache_key)
@@ -480,12 +510,15 @@ class KlineCollector:
             cached
             and (time.time() - cached[0]) < _kline_cache_ttl(self.market)
             and cached[1] >= (minimum_available if minimum_available is not None else need)
+            and _contains_required_date(cached[2], required_date)
         ):
             bars = cached[2]
             return bars[-need:] if len(bars) > need else bars
         return None
 
-    def _fetch_all_sources(self, symbol: str, days: int) -> list[KlineData]:
+    def _fetch_all_sources(
+        self, symbol: str, days: int, *, required_date: str | None = None
+    ) -> list[KlineData]:
         """走 marketdata 包取数(不含缓存/合并逻辑):Engine 按 DataSource 优先级 +
         min_count 取数(条数不足则换源/取最长,tencent → stooq(US) / eastmoney(CN/HK))。
         """
@@ -496,9 +529,12 @@ class KlineCollector:
         # 放大对它无效;而腾讯失败转东财兜底时,放大只会为 1001 根的左侧榜多拉
         # 3 倍响应体,并让缓存条目大 3 倍。
         want = min(max(int(days or 1), 1), 20000) if self.market in (MarketCode.CN, MarketCode.HK) else days
-        bars = get_market_data().klines(symbol, market=self.market.value, days=want, min_count=need)
+        kwargs = {"market": self.market.value, "days": want, "min_count": need}
+        if required_date:
+            kwargs["required_date"] = required_date
+        bars = get_market_data().klines(symbol, **kwargs)
         return [KlineData(date=b.date, open=b.open, close=b.close, high=b.high,
-                          low=b.low, volume=b.volume) for b in bars]
+                          low=b.low, volume=b.volume, source=getattr(b, "source", "")) for b in bars]
 
     def get_technical_indicators(
         self, symbol: str = "", klines: list[KlineData] | None = None

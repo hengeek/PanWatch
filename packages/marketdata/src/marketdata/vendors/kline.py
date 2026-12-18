@@ -273,3 +273,69 @@ class YahooKlineVendor(KlineVendor):
         if days > 0 and len(out) > days:
             out = out[-days:]
         return out
+
+
+# ---------------------------------------------------------------------------
+# sse(上交所行情站官方日 K 备胎):沪深都有、全历史、不复权、带成交额;不含北交所。
+# 2026-12-17 实抓校准(yunhq.sse.com.cn:32042,证书链自签需 verify=False + Referer 必带)。
+# 供东财 push2his 被 IP 封禁时兜底;端点来源 github.com/hengeek/a-stock-data SKILL.md。
+# ---------------------------------------------------------------------------
+
+_SSE_DAYK_URL = "https://yunhq.sse.com.cn:32042/v1/{mkt}1/dayk/{code}"
+_SSE_HEADERS = {"User-Agent": "Mozilla/5.0", "Referer": "https://www.sse.com.cn/"}
+
+
+def _sse_dayk_market(code: str) -> str | None:
+    """6 位 A 股代码 → 沪/深市场段(上交所行情站同一域名同时服务沪深);北交所不支持。"""
+    if len(code) != 6 or not code.isdigit():
+        return None
+    if code.startswith(("92", "83", "87", "88", "4", "8")):
+        return None  # 北交所/新三板:上交所行情站不含
+    return "sh" if code.startswith(("6", "9", "5")) else "sz"
+
+
+class SseDailyKlineVendor(KlineVendor):
+    """上交所行情站官方日 K(沪深,不复权全历史)。兜底东财 K 线被封。"""
+
+    name = "sse"
+    supports_markets = {"CN"}
+
+    def fetch(self, symbols: list[Symbol], config: dict) -> list[Bar]:
+        if not symbols:
+            return []
+        sym = symbols[0]
+        if sym.market != Market.CN:
+            return []
+        mkt = _sse_dayk_market(sym.code)
+        if mkt is None:
+            return []
+        days = _days(config)
+        payload = market_get(
+            _SSE_DAYK_URL.format(mkt=mkt, code=sym.code),
+            host_key="yunhq.sse.com.cn",
+            params={"begin": 0, "end": -1,
+                    "select": "date,open,high,low,close,volume,amount"},
+            headers=_SSE_HEADERS,
+            timeout=12, retries=1, parse="json", verify=False,
+            log_label="上交所日K", symbol=sym.code,
+        )
+        bars = payload.get("kline") if isinstance(payload, dict) else None
+        if not isinstance(bars, list) or not bars:
+            return []
+        out: list[Bar] = []
+        for row in bars:
+            if not isinstance(row, list) or len(row) < 7:
+                continue
+            try:
+                raw_date = str(row[0])
+                date = (f"{raw_date[:4]}-{raw_date[4:6]}-{raw_date[6:8]}"
+                        if raw_date.isdigit() and len(raw_date) == 8 else raw_date)
+                # 沪市指数按手给量已统一成股;个股 volume 本身是股/份,无需换算
+                out.append(Bar(date=date, open=float(row[1]), close=float(row[4]),
+                               high=float(row[2]), low=float(row[3]),
+                               volume=float(row[5] or 0)))
+            except Exception:
+                continue
+        if days > 0 and len(out) > days:
+            out = out[-days:]
+        return out

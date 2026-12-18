@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
+import { MemoryRouter } from 'react-router-dom'
 import i18n from '@/i18n'
 import { ResearchReport, type ResearchReportData } from '@/components/ResearchReport'
 import { ResearchProcessGraph } from '@/components/ResearchProcessGraph'
@@ -20,7 +21,7 @@ const openTab = (name: string) => fireEvent.mouseDown(screen.getByRole('tab', { 
 
 describe('reader-facing research report', () => {
   it('keeps the main report and opens role reports in a dialog on node click', () => {
-    render(<ResearchReport content="old content" report={report} />)
+    render(<ResearchReport content="old content" report={report} />, { wrapper: MemoryRouter })
     expect(screen.getByRole('heading', { name: '大盘概览' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: '明日关注' })).toBeTruthy()
     expect(screen.queryByText('old content')).toBeNull()
@@ -52,7 +53,7 @@ describe('reader-facing research report', () => {
   })
 
   it('previews every source, expands all details and filters market-qualified stock keys and domains', () => {
-    render(<ResearchReport content="" report={report} />)
+    render(<ResearchReport content="" report={report} />, { wrapper: MemoryRouter })
     openTab('证据来源')
     expect(screen.getByText('已采集 5 条新闻与公告')).toBeTruthy()
     expect(screen.getByText('港股资金快照')).toBeTruthy()
@@ -71,7 +72,7 @@ describe('reader-facing research report', () => {
   })
 
   it('shows actual whole-run duration and discloses unknown token usage without raw JSON', () => {
-    const { rerender } = render(<ResearchReport content="" report={report} />)
+    const { rerender } = render(<ResearchReport content="" report={report} />, { wrapper: MemoryRouter })
     openTab('运行概览')
     expect(screen.getByText('82.4 秒')).toBeTruthy()
     expect(screen.getByText('500')).toBeTruthy()
@@ -85,7 +86,7 @@ describe('reader-facing research report', () => {
 
   it('retains legacy Markdown and unstructured artifacts while localizing controls', async () => {
     await i18n.changeLanguage('en-US')
-    const { rerender } = render(<ResearchReport content="## Legacy report" />)
+    const { rerender } = render(<ResearchReport content="## Legacy report" />, { wrapper: MemoryRouter })
     expect(screen.getByRole('heading', { name: 'Legacy report' })).toBeTruthy()
     expect(screen.queryByRole('tab')).toBeNull()
     rerender(<ResearchReport content="old" report={{ ...report, version: 1, process: [{ title: '旧研究', content: '旧版完整研究过程' }] }} />)
@@ -101,7 +102,7 @@ describe('reader-facing research report', () => {
 it('leads with prominent actions and triggers while avoiding duplicate notification summaries', () => {
   const item = { stock_key: 'CN:600519', stock_name: '茅台', action: 'watch', outlook: 'bullish' as const,
     confidence: .6, execution_status: 'not_applicable' as const, triggers: ['回踩确认后重新评估'], invalidations: ['跌破支撑'] }
-  render(<ResearchReport content="" report={{ ...report, version: 3, content: 'notification summary duplicate', body: report.content, actions: [item] }} />)
+  render(<ResearchReport content="" report={{ ...report, version: 3, content: 'notification summary duplicate', body: report.content, actions: [item] }} />, { wrapper: MemoryRouter })
   const summary = screen.getByRole('region', { name: '操作建议' })
   expect(within(summary).getByText('观望')).toBeTruthy()
   expect(within(summary).getByText(/回踩确认后重新评估/)).toBeTruthy()
@@ -113,7 +114,7 @@ it('leads with prominent actions and triggers while avoiding duplicate notificat
 it('keeps a blocked buy prominent and translates its machine constraints', () => {
   const item = { stock_key: 'CN:600519', stock_name: '茅台', action: 'buy', outlook: 'bullish' as const,
     execution_status: 'blocked' as const, execution_constraints: ['insufficient_funds'], triggers: ['条件确认'], invalidations: [] }
-  render(<ResearchReport content="" report={{ ...report, body: report.content, actions: [item] }} />)
+  render(<ResearchReport content="" report={{ ...report, body: report.content, actions: [item] }} />, { wrapper: MemoryRouter })
   const summary = screen.getByRole('region', { name: '操作建议' })
   expect(within(summary).getByText('买入 · 执行受限')).toBeTruthy()
   expect(within(summary).getByText('下单限制：账户可用资金不足')).toBeTruthy()

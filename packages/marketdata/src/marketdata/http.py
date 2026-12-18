@@ -244,7 +244,8 @@ def market_post(
     url: str,
     *,
     host_key: str,
-    json_body: Any,
+    json_body: Any = None,
+    form_body: dict | None = None,
     params: dict | None = None,
     headers: dict | None = None,
     min_interval_s: float = 0.0,
@@ -262,7 +263,9 @@ def market_post(
     verify: bool = True,
     proxy: str | None = None,
 ) -> Any | None:
-    """JSON POST with the same proxy, host throttle, retry, and error reporting as ``market_get``."""
+    """POST with the same proxy, host throttle, retry, and error reporting as ``market_get``.
+
+    json_body(JSON 序列化)与 form_body(form-encoded)二选一;同时给出时 form_body 优先。"""
     last_err: Any = None
     deadline = time.monotonic() + max(0.0, total_timeout)
     for attempt in range(max(1, retries + 1)):
@@ -287,7 +290,10 @@ def market_post(
                 verify=verify,
                 **({"proxy": proxy} if proxy else {}),
             ) as client:
-                resp = client.post(url, params=params, json=json_body)
+                if form_body is not None:
+                    resp = client.post(url, params=params, data=form_body)
+                else:
+                    resp = client.post(url, params=params, json=json_body)
                 resp.raise_for_status()
                 if parse == "json":
                     return resp.json()
