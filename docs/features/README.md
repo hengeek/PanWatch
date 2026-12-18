@@ -24,6 +24,11 @@
 | [FEAT-007](FEAT-007-dual-paper-trading.md) | 双策略模拟盘页面 | in_progress | hengeek | [实施方案](../impls/FEAT-007-dual-paper-trading.md) | 2026-12-17 |
 | [FEAT-008](FEAT-008-left-side-financial-sector-models.md) | 左侧策略金融行业财务专项评分 | in_progress | hengeek | [实施方案](../impls/FEAT-008-left-side-financial-sector-models.md) | 2026-12-17 |
 | [FEAT-009](FEAT-009-left-side-score-data-provenance.md) | 左侧评分数据来源与缺项展示 | in_progress | hengeek | [实施方案](../impls/FEAT-009-left-side-score-data-provenance.md) | 2026-12-17 |
+| [FEAT-010](FEAT-010-ai-position-screenshot-import.md) | AI 识别持仓截图并导入 | in_progress | hengeek | [实施方案](../impls/FEAT-010-ai-position-screenshot-import.md) | 2026-12-18 |
+| [FEAT-011](FEAT-011-provider-request-protection.md) | 外部数据源请求保护 | in_progress | hengeek | [实施方案](../impls/FEAT-011-provider-request-protection.md) | 2026-12-18 |
+| [FEAT-012](FEAT-012-watchlist-watch-groups.md) | 关注列表展示关注分组 | in_progress | hengeek | [实施计划](../impls/FEAT-012-watchlist-watch-groups.md) | 2026-12-18 |
+| [FEAT-013](FEAT-013-watchlist-holding-lifecycle.md) | 持仓与关注的互斥生命周期 | validating | hengeek | [实施方案](../impls/FEAT-013-watchlist-holding-lifecycle.md) | 2026-12-18 |
+| [FEAT-014](FEAT-014-batch-stock-operations.md) | 持仓与关注列表批量操作 | in_progress | hengeek | [实施方案](../impls/FEAT-014-batch-stock-operations.md) | 2026-12-18 |
 
 ## 归档
 
