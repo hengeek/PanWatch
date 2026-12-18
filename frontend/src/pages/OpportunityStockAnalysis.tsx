@@ -260,7 +260,7 @@ export default function OpportunityStockAnalysisPage() {
         <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
           <BarChart3 className="h-4 w-4 text-primary" />{tr('opportunities.detail.kline')}
         </div>
-        <InteractiveKline symbol={symbol} market={market} initialInterval="1d" initialDays="120" />
+        <InteractiveKline symbol={symbol} market={market} initialInterval="1d" initialDays="250" />
       </section>
 
       {analysisSource === 'left-side' && <LeftSideAnalysis

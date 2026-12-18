@@ -155,6 +155,22 @@ function addHistogram(chart: any, LW: any, options: any) {
   throw new Error('Histogram series API not available')
 }
 
+/**
+ * 后端 days 参数是"日K根数",周K/月K 由后端按日K聚合。
+ * 切换周期时必须按比例放大取数,否则周K/月K 只覆盖自定义日K 对应的那段区间。
+ * 默认日K 120 根,对应周K 180 根、月K 360 根(即 1.5x / 3x)。
+ */
+export function klineFetchDays(
+  initialDays: '60' | '120' | '250' | undefined,
+  interval: '1d' | '1w' | '1m',
+): number {
+  const customDays = Number(initialDays)
+  const dailyBars = Number.isFinite(customDays) && customDays > 0 ? Math.floor(customDays) : 120
+  if (interval === '1m') return dailyBars * 3
+  if (interval === '1w') return Math.round(dailyBars * 1.5)
+  return dailyBars
+}
+
 export default function InteractiveKline(props: {
   symbol: string
   market: string
@@ -175,15 +191,11 @@ export default function InteractiveKline(props: {
   const [showRsi, setShowRsi] = useState(true)
   const [hoverTip, setHoverTip] = useState<HoverTip>({ visible: false, x: 0, y: 0, row: null })
 
-  const fixedDays = useMemo(() => {
-    const customDays = Number(props.initialDays)
-    if (Number.isFinite(customDays) && customDays > 0) {
-      return Math.floor(customDays)
-    }
-    if (interval === '1m') return 360
-    if (interval === '1w') return 180
-    return 120
-  }, [props.initialDays, interval])
+  // 后端 days 是"日K根数",周/月K 由后端聚合;按周期换算取数窗口。
+  const fixedDays = useMemo(
+    () => klineFetchDays(props.initialDays, interval),
+    [props.initialDays, interval],
+  )
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const macdRef = useRef<HTMLDivElement | null>(null)
