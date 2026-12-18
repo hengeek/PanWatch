@@ -158,9 +158,12 @@ class LeftSideStrategyScheduler:
             logger.exception("[左侧模拟盘中监控] 运行失败")
 
     async def _run_daily_auto_simulation(self) -> None:
-        """Replay eligible left-side signals after the CN daily bars settle."""
+        """Execute eligible left-side entries shortly after the CN open."""
         if not trading_calendar.is_trading_day("CN"):
             logger.debug("[左侧自动模拟] 今日 A 股休市，跳过每日模拟")
+            return
+        if trading_calendar.market_status("CN") != "trading":
+            logger.info("[左侧自动模拟] 当前不在 A 股交易时段，跳过开盘后执行")
             return
 
         def list_active_accounts() -> list[tuple[str, str]]:
@@ -239,11 +242,11 @@ class LeftSideStrategyScheduler:
         self.scheduler.add_job(
             self._run_daily_auto_simulation,
             "cron",
-            hour=16,
-            minute=30,
+            hour=9,
+            minute=35,
             timezone="Asia/Shanghai",
             id="left_side_daily_auto_paper_simulation",
-            name="左侧模拟每日自动扫描与执行",
+            name="左侧模拟每日开盘后自动扫描与执行",
             replace_existing=True,
             coalesce=True,
             max_instances=1,
@@ -264,7 +267,7 @@ class LeftSideStrategyScheduler:
         from src.platform.scheduling.scheduler_registry import register
 
         register("left_side_strategy", self.scheduler)
-        logger.info("左侧策略定时任务已启动（每天 08:00 刷新；A 股交易日 16:30 自动模拟；盘中每 60 秒监控实时 PE 加仓）")
+        logger.info("左侧策略定时任务已启动（每天 08:00 刷新；A 股交易日 09:35 开盘后自动模拟；盘中每 60 秒监控实时 PE 加仓）")
 
     def shutdown(self) -> None:
         try:

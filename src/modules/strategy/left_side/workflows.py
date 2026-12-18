@@ -23,7 +23,7 @@ from src.platform.marketdata.collectors.kline_collector import KlineCollector
 from src.platform.marketdata.marketdata_client import get_market_data
 from src.platform.marketdata.models import MarketCode
 from src.platform.persistence.database import SessionLocal
-from src.platform.scheduling.trading_calendar import is_trading_day, latest_completed_trading_day
+from src.platform.scheduling.trading_calendar import is_trading_day, latest_completed_trading_day, market_status
 from src.platform.persistence.models import (
     LeftSideAIReport,
     LeftSideCandidateReview,
@@ -2648,6 +2648,58 @@ def _auto_buy_quantity(opening: float, cash: float, config: dict[str, Any]) -> t
     return 0, 0.0, 0.0
 
 
+def _create_auto_experiment_entry(
+    db,
+    account: LeftSideExperimentAccount,
+    signal: dict[str, Any],
+    trading_day: date,
+    opening: float,
+    quote_source: str,
+    quote_time: str,
+) -> bool:
+    config = account.config or {}
+    quantity, gross, buy_fee = _auto_buy_quantity(opening, float(account.cash or 0), config)
+    if quantity <= 0:
+        return False
+    position = LeftSideExperimentPosition(
+        account_id=account.id,
+        symbol=signal["symbol"],
+        name=signal["name"],
+        industry=signal["industry"],
+        status="open",
+        quantity=quantity,
+        entry_price=opening,
+        entry_fee=buy_fee,
+        take_profit_price=round(opening * 1.03, 4),
+        entry_plan_id=None,
+        strategy_version=(
+            f"left-side-auto-v1|report={signal['report_id']}|"
+            f"snapshot={signal['snapshot_id']}|score={signal['score']:.2f}"
+        ),
+        opened_at=datetime.combine(trading_day, datetime.min.time()),
+    )
+    db.add(position)
+    db.flush()
+    account.cash -= gross + buy_fee
+    db.add(LeftSideExperimentTrade(
+        account_id=account.id,
+        position_id=position.id,
+        plan_id=None,
+        snapshot_id=signal["snapshot_id"],
+        symbol=signal["symbol"],
+        side="buy",
+        quantity=quantity,
+        price=opening,
+        gross_amount=gross,
+        fees=buy_fee,
+        reason=f"automatic_score_gt_90:{signal['score']:.2f}",
+        idempotency_key=f"{account.id}:{signal['symbol']}:{signal['signal_day'].isoformat()}:auto-entry",
+        quote_source=quote_source,
+        quote_time=quote_time,
+    ))
+    return True
+
+
 _AUTO_PE_ADD_REASON = "automatic_live_pe_loss_add_once"
 _LEGACY_AUTO_ADD_REASONS = ("automatic_loss_add_once_20pct", _AUTO_PE_ADD_REASON)
 
@@ -2734,6 +2786,38 @@ def _fresh_cn_add_quote(quote: dict[str, Any], now: datetime) -> dict[str, Any] 
     return {
         "price": price,
         "pe_ratio": pe_ratio,
+        "source": str(quote.get("source") or ""),
+        "source_timestamp": parsed.isoformat(),
+    }
+
+
+def _fresh_cn_open_quote(quote: dict[str, Any], now: datetime, trading_day: date) -> dict[str, Any] | None:
+    """Require a fresh quote for today's session and a valid official open price."""
+    from src.platform.marketdata.quote_display import assistant_quote_fields
+
+    fields = assistant_quote_fields("CN", quote, now)
+    source_timestamp = fields.get("source_timestamp")
+    if (
+        fields.get("market_status") != "trading"
+        or not fields.get("is_realtime")
+        or fields.get("quote_date") != trading_day.isoformat()
+        or not source_timestamp
+    ):
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(source_timestamp))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    age_seconds = (now - parsed).total_seconds()
+    if age_seconds < -5 or age_seconds > 120:
+        return None
+    opening = _num(quote.get("open_price"))
+    if opening is None or opening <= 0:
+        return None
+    return {
+        "open_price": opening,
         "source": str(quote.get("source") or ""),
         "source_timestamp": parsed.isoformat(),
     }
@@ -2853,6 +2937,9 @@ def _run_auto_experiment_day_locked(db, account_id: str, owner_id: str | None) -
     latest_complete = _parse_date(latest_completed_trading_day("CN"))
     if not latest_complete:
         raise ValueError("无法确认最近一个完整的A股交易日，暂不能运行模拟")
+    current_cn_time = datetime.now(_CN_TZ)
+    current_cn_day = current_cn_time.date()
+    current_session_open = market_status("CN", current_cn_time) == "trading"
 
     cfg = account.config or {}
     cursor_date = _account_simulation_cursor(db, account)
@@ -2935,7 +3022,8 @@ def _run_auto_experiment_day_locked(db, account_id: str, owner_id: str | None) -
                 before_account_start += 1
                 continue
             entry_day = _next_cn_trading_day(signal_day)
-            if not entry_day or entry_day > latest_complete:
+            can_use_current_open = current_session_open and entry_day == current_cn_day
+            if not entry_day or (entry_day > latest_complete and not can_use_current_open):
                 not_yet_actionable += 1
                 continue
             signal_by_entry.setdefault(entry_day, []).append({
@@ -2952,16 +3040,17 @@ def _run_auto_experiment_day_locked(db, account_id: str, owner_id: str | None) -
     open_positions = db.query(LeftSideExperimentPosition).filter_by(
         account_id=account.id, status="open"
     ).all()
-    signal_symbols = {
+    bar_symbols = {
         signal["symbol"]
-        for signals in signal_by_entry.values()
+        for entry_day, signals in signal_by_entry.items()
+        if entry_day <= latest_complete
         for signal in signals
     }
-    symbols = sorted(signal_symbols | {position.symbol for position in open_positions})
+    bar_symbols.update(position.symbol for position in open_positions)
     bars_by_symbol: dict[str, list[Any]] = {}
     bars_by_day: dict[str, dict[date, Any]] = {}
     data_errors: list[dict[str, str]] = []
-    for symbol in symbols:
+    for symbol in sorted(bar_symbols):
         try:
             bars = _completed_bars(_latest_bars(symbol), latest_complete)
             bars_by_symbol[symbol] = bars
@@ -2977,6 +3066,28 @@ def _run_auto_experiment_day_locked(db, account_id: str, owner_id: str | None) -
             bars_by_symbol[symbol] = []
             bars_by_day[symbol] = {}
             data_errors.append({"symbol": symbol, "reason": "读取日线失败，请检查行情数据后重试"})
+
+    current_open_signals = signal_by_entry.get(current_cn_day, []) if current_session_open else []
+    opening_quotes: dict[str, dict[str, Any]] = {}
+    if current_open_signals:
+        from src.platform.marketdata.marketdata_client import md_quote_rows
+
+        try:
+            rows = md_quote_rows(
+                sorted({signal["symbol"] for signal in current_open_signals}),
+                "CN",
+            )
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                symbol = str(row.get("symbol") or "").strip().upper()
+                if not symbol:
+                    continue
+                opening_quote = _fresh_cn_open_quote(row, current_cn_time, current_cn_day)
+                if opening_quote:
+                    opening_quotes[symbol] = opening_quote
+        except Exception as exc:
+            logger.warning("左侧模拟读取当日开盘行情失败: %s", exc)
 
     summary = {
         "scored_candidates": scored_candidates,
@@ -3072,57 +3183,55 @@ def _run_auto_experiment_day_locked(db, account_id: str, owner_id: str | None) -
             if db.query(LeftSideExperimentPosition.id).filter_by(account_id=account.id, symbol=symbol).first():
                 skipped.append({"symbol": symbol, "reason": "该标的已有模拟持仓记录，当前账户暂不重复开仓"})
                 continue
-            quantity, gross, buy_fee = _auto_buy_quantity(opening, float(account.cash or 0), cfg)
-            if quantity <= 0:
+            if not _create_auto_experiment_entry(
+                db,
+                account,
+                signal,
+                trading_day,
+                opening,
+                str(getattr(bar, "source", "KlineCollector")),
+                day_text,
+            ):
                 skipped.append({"symbol": symbol, "reason": "每笔上限或可用现金不足一个100股买入单位"})
                 continue
-            strategy_version = (
-                f"left-side-auto-v1|report={signal['report_id']}|"
-                f"snapshot={signal['snapshot_id']}|score={signal['score']:.2f}"
-            )
-            position = LeftSideExperimentPosition(
-                account_id=account.id,
-                symbol=symbol,
-                name=signal["name"],
-                industry=signal["industry"],
-                status="open",
-                quantity=quantity,
-                entry_price=opening,
-                entry_fee=buy_fee,
-                take_profit_price=round(opening * 1.03, 4),
-                entry_plan_id=None,
-                strategy_version=strategy_version,
-                opened_at=datetime.combine(trading_day, datetime.min.time()),
-            )
-            db.add(position)
-            db.flush()
-            account.cash -= gross + buy_fee
-            db.add(LeftSideExperimentTrade(
-                account_id=account.id,
-                position_id=position.id,
-                plan_id=None,
-                snapshot_id=signal["snapshot_id"],
-                symbol=symbol,
-                side="buy",
-                quantity=quantity,
-                price=opening,
-                gross_amount=gross,
-                fees=buy_fee,
-                reason=f"automatic_score_gt_90:{signal['score']:.2f}",
-                idempotency_key=f"{account.id}:{symbol}:{signal['signal_day'].isoformat()}:auto-entry",
-                quote_source=str(getattr(bar, "source", "KlineCollector")),
-                quote_time=day_text,
-            ))
             trades_created += 1
             buys_created += 1
 
         _upsert_experiment_equity_snapshot(db, account, trading_day, bars_by_symbol)
+
+    current_open_buys = 0
+    for signal in sorted(current_open_signals, key=lambda item: (-item["score"], item["symbol"])):
+        symbol = signal["symbol"]
+        if db.query(LeftSideExperimentPosition.id).filter_by(account_id=account.id, symbol=symbol).first():
+            skipped.append({"symbol": symbol, "reason": "该标的已有模拟持仓记录，当前账户暂不重复开仓"})
+            continue
+        quote = opening_quotes.get(symbol)
+        if not quote:
+            skipped.append({"symbol": symbol, "reason": "缺少当前交易日有效的实时开盘价"})
+            continue
+        if not _create_auto_experiment_entry(
+            db,
+            account,
+            signal,
+            current_cn_day,
+            quote["open_price"],
+            quote["source"],
+            quote["source_timestamp"],
+        ):
+            skipped.append({"symbol": symbol, "reason": "每笔上限或可用现金不足一个100股买入单位"})
+            continue
+        trades_created += 1
+        buys_created += 1
+        current_open_buys += 1
 
     account.last_simulated_date = max(cursor_date, latest_complete).isoformat()
     account.updated_at = now_utc()
     db.commit()
     db.refresh(account)
     snapshot_from = cursor_date.isoformat() if not has_snapshots else (trading_days[0].isoformat() if trading_days else "")
+    processed_to = current_cn_day.isoformat() if current_open_buys else (
+        trading_days[-1].isoformat() if trading_days else cursor_date.isoformat()
+    )
     return {
         "account": serialize_account(db, account),
         "trades_created": trades_created,
@@ -3131,7 +3240,7 @@ def _run_auto_experiment_day_locked(db, account_id: str, owner_id: str | None) -
         "take_profit_exits": exited,
         "skipped": skipped,
         "processed_from": snapshot_from or (trading_days[0].isoformat() if trading_days else ""),
-        "processed_to": (trading_days[-1].isoformat() if trading_days else cursor_date.isoformat()),
+        "processed_to": processed_to,
         "last_simulated_date": account.last_simulated_date or "",
         "replay_complete": True,
         "data_errors": [],

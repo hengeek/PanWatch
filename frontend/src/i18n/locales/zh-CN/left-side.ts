@@ -86,7 +86,7 @@ export const leftSide = {
     unavailable: '暂不可计算',
     missingValuation: '以下标的缺少有效估值：{{symbols}}',
     automaticRulesTitle: '自动选股交易规则',
-    automaticRulesSummary: '活跃账户在每个 A 股交易日 16:30（北京时间）自动回放已完成日线；也可点击立即扫描。符合条件的 AI 评分信号按评分日后首个完整交易日开盘价模拟买入。盘中每 60 秒检查有效实时行情；加仓阈值取触发时最新报价中的实时 PE，不使用建仓时的 PE。浮亏百分比严格超过该实时 PE（例如 PE=20 且浮亏>20%）时，按当前报价加仓一次。暂停账户停止自动回放和盘中监控。',
+    automaticRulesSummary: '活跃账户在每个 A 股交易日 09:35（北京时间）开盘后自动扫描并执行模拟交易；符合条件的信号按当日官方开盘价成交。也可点击立即扫描。盘中每 60 秒检查有效实时行情；加仓阈值取触发时最新报价中的实时 PE，不使用建仓时的 PE。浮亏百分比严格超过该实时 PE（例如 PE=20 且浮亏>20%）时，按当前报价加仓一次。暂停账户停止自动回放和盘中监控。',
     automaticScoreRule: '综合评分 >90 且风险核验通过',
     automaticOrderRule: '每笔买入（含加仓）≤ ¥5,000',
     automaticTakeProfitRule: '固定上涨 3% 止盈',

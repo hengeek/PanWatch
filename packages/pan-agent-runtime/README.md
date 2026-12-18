@@ -363,7 +363,7 @@ runtime 只负责这组 provider-neutral contracts。摘要模型选择、snapsh
 | --- | ---: | ---: |
 | <code>max_steps</code> | 6 | 1–32 |
 | <code>max_tool_calls</code> | 8 | 1–64 |
-| <code>tool_timeout_seconds</code> | 20 | 1–120 |
+| <code>tool_timeout_seconds</code> | 20 | 1–180 |
 | <code>run_timeout_seconds</code> | 90 | 1–600 |
 | <code>step_retry_count</code> | 1 | 0–3 |
 

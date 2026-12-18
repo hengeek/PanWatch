@@ -155,7 +155,7 @@ class ToolResult(BaseModel):
 class RunLimits(BaseModel):
     max_steps: int = Field(default=6, ge=1, le=32)
     max_tool_calls: int = Field(default=8, ge=1, le=64)
-    tool_timeout_seconds: int = Field(default=20, ge=1, le=120)
+    tool_timeout_seconds: int = Field(default=20, ge=1, le=180)
     run_timeout_seconds: int = Field(default=90, ge=1, le=600)
     step_retry_count: int = Field(default=1, ge=0, le=3)
 

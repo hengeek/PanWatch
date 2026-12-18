@@ -30,6 +30,13 @@ def test_tool_schema_and_default_runtime_limits_are_stable():
     }
 
 
+def test_tool_timeout_can_cover_longer_host_operations():
+    limits = RunLimits(tool_timeout_seconds=165, run_timeout_seconds=315)
+
+    assert limits.tool_timeout_seconds == 165
+    assert limits.run_timeout_seconds == 315
+
+
 def test_successful_tool_results_require_freshness_and_provenance():
     observed_at = datetime.now(UTC)
     result = ToolResult.success(

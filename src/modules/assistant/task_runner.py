@@ -22,6 +22,7 @@ from pan_agent import (
     RuntimeEvent,
 )
 
+from src.platform.ai.ai_client import AI_REQUEST_TIMEOUT_SECONDS
 from src.platform.ai.errors import descriptor_for_code
 from src.platform.persistence.database import SessionLocal
 from src.platform.tasking.contracts import TaskEventType, TaskStatus
@@ -35,8 +36,13 @@ from .service import AssistantService
 
 logger = logging.getLogger(__name__)
 
-ASSISTANT_RUN_TIMEOUT_SECONDS = 180
-ASSISTANT_TOOL_TIMEOUT_SECONDS = 120  # Diagnosis includes bounded nested reads and model analysis.
+# Portfolio diagnosis performs local evidence reads before its AI analysis.
+# Leave 45s beyond the model request cap for those reads and orchestration;
+# reserve another model request window for the runtime's final answer.
+ASSISTANT_TOOL_TIMEOUT_SECONDS = int(AI_REQUEST_TIMEOUT_SECONDS) + 45
+ASSISTANT_RUN_TIMEOUT_SECONDS = (
+    ASSISTANT_TOOL_TIMEOUT_SECONDS + int(AI_REQUEST_TIMEOUT_SECONDS) + 30
+)
 ASSISTANT_MAX_STEPS = 12
 ASSISTANT_MAX_TOOL_CALLS = 24
 ANSWER_TOKEN_BATCH_CHARS = 128

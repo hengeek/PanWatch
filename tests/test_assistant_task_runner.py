@@ -3,10 +3,29 @@
 import asyncio
 from types import SimpleNamespace
 
-from pan_agent import EventType, RunResult, RunStatus, RuntimeEvent
+from pan_agent import EventType, RunLimits, RunResult, RunStatus, RuntimeEvent
 from sqlalchemy.orm import sessionmaker
 
 from src.platform.tasking.contracts import TaskEventType
+
+
+def test_durable_assistant_budgets_allow_diagnosis_and_final_answer():
+    from src.modules.assistant.task_runner import (
+        ASSISTANT_RUN_TIMEOUT_SECONDS,
+        ASSISTANT_TOOL_TIMEOUT_SECONDS,
+    )
+    from src.platform.ai.ai_client import AI_REQUEST_TIMEOUT_SECONDS
+
+    limits = RunLimits(
+        run_timeout_seconds=ASSISTANT_RUN_TIMEOUT_SECONDS,
+        tool_timeout_seconds=ASSISTANT_TOOL_TIMEOUT_SECONDS,
+    )
+
+    assert limits.tool_timeout_seconds >= AI_REQUEST_TIMEOUT_SECONDS + 30
+    assert (
+        limits.run_timeout_seconds
+        >= limits.tool_timeout_seconds + AI_REQUEST_TIMEOUT_SECONDS + 30
+    )
 
 
 def test_durable_approval_stream_preserves_review_summary_and_utc_expiry():
